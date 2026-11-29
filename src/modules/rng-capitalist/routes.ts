@@ -132,7 +132,11 @@ is_entertainment: true if entertainment/luxury/want, false if necessity`,
     }
 
     // If AI returned price 0 or negative, the scrape likely failed (CAPTCHA, blocked, etc.)
-    if (classified.price <= 0) {
+    // SHAN-749: the scraped price gets the manual path's rule too. A string
+    // reply like "$349.99" is NaN, which slips past <= 0 and 500s on the
+    // integer threshold insert; Infinity or a price over MONEY_MAX would be
+    // stored in the ledger the SHAN-423 cap protects.
+    if (!Number.isFinite(classified.price) || classified.price <= 0 || classified.price > MONEY_MAX) {
       return c.json({
         error: "Could not determine the product price from this page. Please enter the details manually.",
         needs_manual: true,
