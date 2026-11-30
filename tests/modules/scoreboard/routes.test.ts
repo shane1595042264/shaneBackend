@@ -315,6 +315,19 @@ describe("match writes", () => {
     expect(res.status).toBe(400);
   });
 
+  it("POST /matches checks the players against the caller (SHAN-751)", async () => {
+    m.playerIdsExist.mockResolvedValue(false);
+    const res = await req(
+      "/matches", "POST",
+      { gameId: GAME_ID, playerIds: [P1, P2] },
+      "u1",
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Unknown player id" });
+    expect(m.playerIdsExist).toHaveBeenCalledWith([P1, P2], "u1");
+    expect(m.createMatch).not.toHaveBeenCalled();
+  });
+
   it("POST /matches 400 Unknown game id when the game FK rejects the insert (SHAN-579)", async () => {
     m.playerIdsExist.mockResolvedValue(true);
     m.createMatch.mockResolvedValue("unknown_game");

@@ -219,11 +219,14 @@ export async function deletePlayer(
   });
 }
 
-export async function playerIdsExist(ids: string[]): Promise<boolean> {
+// SHAN-751: the caller's players only. Players are a global roster for
+// reads, but a match on someone else's players put a result on their record
+// wall that they could not delete, and then blocked deleting the player.
+export async function playerIdsExist(ids: string[], userId: string): Promise<boolean> {
   const rows = await db
     .select({ id: scoreboardPlayers.id })
     .from(scoreboardPlayers)
-    .where(inArray(scoreboardPlayers.id, ids));
+    .where(and(inArray(scoreboardPlayers.id, ids), eq(scoreboardPlayers.userId, userId)));
   return rows.length === ids.length;
 }
 
@@ -233,6 +236,10 @@ export async function playerIdsExist(ids: string[]): Promise<boolean> {
 // players exist. The route's playerIdsExist check is only a fast path, and a
 // game or player deleted after it ran used to surface here as a raw FK
 // violation: a 500, plus a committed match row with part of its roster.
+//
+// SHAN-751: the game must be the caller's, same as the players (see
+// playerIdsExist). Someone else's game answers like a missing one. Owners
+// never change, so this read needs no lock; a delete after it is the FK's.
 export async function createMatch(input: {
   userId: string;
   gameId: string;
@@ -241,6 +248,11 @@ export async function createMatch(input: {
 }): Promise<ScoreboardMatchRow | "unknown_game" | "unknown_player"> {
   try {
     return await db.transaction(async (tx) => {
+      const [game] = await tx
+        .select({ userId: scoreboardGames.userId })
+        .from(scoreboardGames)
+        .where(eq(scoreboardGames.id, input.gameId));
+      if (!game || game.userId !== input.userId) return "unknown_game";
       const [match] = await tx
         .insert(scoreboardMatches)
         .values({

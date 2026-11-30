@@ -79,6 +79,7 @@ import {
   createGame,
   updateGame,
   createMatch,
+  playerIdsExist,
   updateMatch,
   incrementScore,
   decideWinner,
@@ -175,6 +176,7 @@ describe("createMatch", () => {
     // match_players inserts resolve via values() without returning()
     (mpIns1.values as ReturnType<typeof vi.fn>).mockReturnValue(Promise.resolve([]));
     (mpIns2.values as ReturnType<typeof vi.fn>).mockReturnValue(Promise.resolve([]));
+    mockSelect.mockReturnValue(chain([{ userId: "u1" }]));
     mockInsert
       .mockReturnValueOnce(matchIns)
       .mockReturnValueOnce(mpIns1)
@@ -200,7 +202,22 @@ describe("createMatch", () => {
     values: vi.fn(() => ({ returning: vi.fn(() => Promise.reject(err)) })),
   });
 
+  it("returns unknown_game without inserting when the game is someone else's (SHAN-751)", async () => {
+    mockSelect.mockReturnValue(chain([{ userId: "u-other" }]));
+    const out = await createMatch({ userId: "u1", gameId: "g1", playerIds: ["p1", "p2"] });
+    expect(out).toBe("unknown_game");
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it("returns unknown_game without inserting when the game does not exist", async () => {
+    mockSelect.mockReturnValue(chain([]));
+    const out = await createMatch({ userId: "u1", gameId: "gone", playerIds: ["p1", "p2"] });
+    expect(out).toBe("unknown_game");
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
   it("returns unknown_game when the game FK rejects the match row", async () => {
+    mockSelect.mockReturnValue(chain([{ userId: "u1" }]));
     mockInsert.mockReturnValueOnce(
       rejectingInsert(fkError("scoreboard_matches_game_id_scoreboard_games_id_fk")),
     );
@@ -220,16 +237,34 @@ describe("createMatch", () => {
         ),
       ),
     };
+    mockSelect.mockReturnValue(chain([{ userId: "u1" }]));
     mockInsert.mockReturnValueOnce(matchIns).mockReturnValueOnce(mpIns);
     const out = await createMatch({ userId: "u1", gameId: "g1", playerIds: ["p1", "p2"] });
     expect(out).toBe("unknown_player");
   });
 
   it("rethrows a foreign-key violation it does not recognise", async () => {
+    mockSelect.mockReturnValue(chain([{ userId: "ghost" }]));
     mockInsert.mockReturnValueOnce(rejectingInsert(fkError("scoreboard_matches_user_id_users_id_fk")));
     await expect(
       createMatch({ userId: "ghost", gameId: "g1", playerIds: ["p1", "p2"] }),
     ).rejects.toMatchObject({ code: "23503" });
+  });
+});
+
+describe("playerIdsExist", () => {
+  it("counts only the caller's players (SHAN-751)", async () => {
+    const ch = chain([{ id: "p1" }]);
+    mockSelect.mockReturnValue(ch);
+    expect(await playerIdsExist(["p1", "p2"], "u1")).toBe(false);
+    expect(ch.where).toHaveBeenCalledWith({
+      and: [{ inArray: [{}, ["p1", "p2"]] }, { eq: [{}, "u1"] }],
+    });
+  });
+
+  it("is true when every id is one of the caller's players", async () => {
+    mockSelect.mockReturnValue(chain([{ id: "p1" }, { id: "p2" }]));
+    expect(await playerIdsExist(["p1", "p2"], "u1")).toBe(true);
   });
 });
 

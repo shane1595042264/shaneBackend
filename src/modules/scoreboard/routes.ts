@@ -373,7 +373,7 @@ scoreboardRoutes.post(
     if (new Set(playerIds).size !== playerIds.length) {
       return c.json({ error: "playerIds contains duplicates" }, 400);
     }
-    if (!(await playerIdsExist(playerIds))) {
+    if (!(await playerIdsExist(playerIds, userId))) {
       return c.json({ error: "Unknown player id" }, 400);
     }
     const row = await createMatch({ userId, gameId, playerIds, location });
