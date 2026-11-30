@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
-const { mockCreate, mockList, mockGet, mockUpdate, mockDelete, mockFindDuplicate } = vi.hoisted(() => ({
+const { mockCreate, mockList, mockGet, mockUpdate, mockDelete, mockFindDuplicate, mockWithLock, TX } = vi.hoisted(() => ({
+  TX: { tx: true },
+  mockWithLock: vi.fn(),
   mockCreate: vi.fn(),
   mockList: vi.fn(),
   mockGet: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("@/modules/trips/repo", () => ({
   updateTripBySlug: mockUpdate,
   deleteTripBySlug: mockDelete,
   findDuplicateTrip: mockFindDuplicate,
+  withTripCreateLock: mockWithLock,
 }));
 
 vi.mock("@/modules/auth/middleware", () => ({
@@ -51,6 +54,7 @@ beforeEach(() => {
   // Default: nothing is a duplicate, so every pre-SHAN-514 test still
   // describes a plain create. The duplicate cases opt in explicitly.
   mockFindDuplicate.mockResolvedValue(null);
+  mockWithLock.mockImplementation((fn: (tx: unknown) => unknown) => fn(TX));
 });
 
 const app = new Hono().route("/api/trips", tripsRoutes);
@@ -71,7 +75,7 @@ describe("POST /api/trips (JSON)", () => {
       title: "Anon",
       html: "<title>Anon</title><body></body>",
       sourceFilename: null,
-    });
+    }, TX);
   });
 
   it("attributes to user when authed", async () => {
@@ -90,7 +94,7 @@ describe("POST /api/trips (JSON)", () => {
       title: "Tokyo Trip",
       html: "<title>Tokyo Trip</title><body></body>",
       sourceFilename: null,
-    });
+    }, TX);
   });
 
   it("prefers explicit body title over extracted <title>", async () => {
@@ -260,7 +264,7 @@ describe("POST /api/trips duplicate detection (SHAN-514)", () => {
     expect(mockFindDuplicate).toHaveBeenCalledWith({
       title: "From HTML",
       html: "<title>From HTML</title>",
-    });
+    }, TX);
   });
 
   it("force:true in a JSON body creates the copy anyway", async () => {
@@ -307,6 +311,45 @@ describe("POST /api/trips duplicate detection (SHAN-514)", () => {
       body: form,
     });
     expect(res.status).toBe(409);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("runs the duplicate check and the insert inside one create lock (SHAN-750)", async () => {
+    const order: string[] = [];
+    mockWithLock.mockImplementation(async (fn: (tx: unknown) => unknown) => {
+      order.push("lock");
+      const out = await fn(TX);
+      order.push("unlock");
+      return out;
+    });
+    mockFindDuplicate.mockImplementation(async () => {
+      order.push("check");
+      return null;
+    });
+    mockCreate.mockImplementation(async () => {
+      order.push("insert");
+      return { id: "t1", slug: "tokyo-trip", title: "Tokyo Trip", sourceFilename: null, createdAt: new Date() };
+    });
+    const res = await app.request("/api/trips", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Test-User": "u1" },
+      body: JSON.stringify({ html: "<title>Tokyo Trip</title>" }),
+    });
+    expect(res.status).toBe(201);
+    expect(order).toEqual(["lock", "check", "insert", "unlock"]);
+    expect(mockFindDuplicate.mock.calls[0][1]).toBe(TX);
+    expect(mockCreate.mock.calls[0][1]).toBe(TX);
+  });
+
+  it("a duplicate found under the lock is a 409, not an insert (SHAN-750)", async () => {
+    mockFindDuplicate.mockResolvedValue(existing);
+    const res = await app.request("/api/trips", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Test-User": "u1" },
+      body: JSON.stringify({ html: "<title>Tokyo Trip</title>" }),
+    });
+    expect(res.status).toBe(409);
+    expect(mockWithLock).toHaveBeenCalledTimes(1);
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
@@ -659,7 +702,7 @@ describe("PAT handling on trip writes (SHAN-588)", () => {
       body: postBody,
     });
     expect(res.status).toBe(201);
-    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ ownerId: "u1" }));
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ ownerId: "u1" }), TX);
   });
 
   it("POST with a revoked PAT is 401, not an ownerless upload", async () => {
@@ -681,7 +724,7 @@ describe("PAT handling on trip writes (SHAN-588)", () => {
       body: postBody,
     });
     expect(res.status).toBe(201);
-    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ ownerId: null }));
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ ownerId: null }), TX);
   });
 
   it("PATCH of an anonymous trip with a revoked PAT is 401", async () => {

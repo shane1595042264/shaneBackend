@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockSelect, mockInsert, mockUpdate } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockUpdate, mockTransaction } = vi.hoisted(() => ({
+  mockTransaction: vi.fn(),
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
   mockUpdate: vi.fn(),
 }));
 
 vi.mock("@/db/client", () => ({
-  db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
+  db: { select: mockSelect, insert: mockInsert, update: mockUpdate, transaction: mockTransaction },
 }));
 vi.mock("@/db/schema", () => ({
   trips: { id: {}, slug: {}, title: {}, ownerId: {}, html: {}, sourceFilename: {}, createdAt: {}, updatedAt: {} },
@@ -41,11 +42,13 @@ function chain(rows: unknown[]) {
 }
 
 import { or } from "drizzle-orm";
+import { generateUniqueSlug } from "@/modules/trips/slug";
 import {
   createTrip,
   findDuplicateTrip,
   normalizeTitle,
   updateTripBySlug,
+  withTripCreateLock,
 } from "@/modules/trips/repo";
 
 beforeEach(() => vi.clearAllMocks());
@@ -78,6 +81,62 @@ describe("createTrip", () => {
 
     expect(trip.ownerName).toBeNull();
     expect(mockSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("withTripCreateLock (SHAN-750)", () => {
+  function fakeTx() {
+    return { execute: vi.fn(async () => undefined), select: vi.fn(), insert: vi.fn() };
+  }
+
+  it("takes the advisory lock before running the callback, inside one transaction", async () => {
+    const tx = fakeTx();
+    const order: string[] = [];
+    tx.execute.mockImplementation(async () => {
+      order.push("lock");
+    });
+    mockTransaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    const out = await withTripCreateLock(async (t) => {
+      order.push("body");
+      expect(t).toBe(tx);
+      return "done";
+    });
+
+    expect(out).toBe("done");
+    expect(order).toEqual(["lock", "body"]);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    const lockSql = (tx.execute.mock.calls[0] as unknown[])[0] as { fragments: string[]; params: unknown[] };
+    expect(lockSql.fragments.join("?")).toContain("pg_advisory_xact_lock(hashtextextended(");
+    // One global key: the slug namespace every upload competes for is global.
+    expect(lockSql.params).toEqual(["trips:create"]);
+  });
+
+  it("createTrip and findDuplicateTrip run on the executor they are given", async () => {
+    const tx = fakeTx();
+    tx.select
+      .mockReturnValueOnce(chain([])) // duplicate check
+      .mockReturnValueOnce(chain([])) // slug probe
+      .mockReturnValueOnce(chain([{ name: "Shane" }])); // owner name
+    tx.insert.mockReturnValue(chain([{ ...baseRow, ownerId: "user-1" }]));
+    (generateUniqueSlug as any).mockImplementationOnce(
+      async (_title: string, taken: (s: string) => Promise<boolean>) => {
+        expect(await taken("tokyo-2026")).toBe(false);
+        return "tokyo-2026";
+      },
+    );
+
+    expect(await findDuplicateTrip({ title: "Tokyo 2026", html: "<h1>Tokyo</h1>" }, tx as any)).toBeNull();
+    const trip = await createTrip(
+      { ownerId: "user-1", title: "Tokyo 2026", html: "<h1>Tokyo</h1>", sourceFilename: null },
+      tx as any,
+    );
+
+    expect(trip.ownerName).toBe("Shane");
+    expect(tx.select).toHaveBeenCalledTimes(3);
+    expect(tx.insert).toHaveBeenCalledTimes(1);
+    expect(mockSelect).not.toHaveBeenCalled();
+    expect(mockInsert).not.toHaveBeenCalled();
   });
 });
 

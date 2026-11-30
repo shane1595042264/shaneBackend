@@ -20,8 +20,28 @@ export interface TripFull extends TripListItem {
   sourceFilename: string | null;
 }
 
-async function slugIsTaken(slug: string): Promise<boolean> {
-  const [row] = await db.select({ id: trips.id }).from(trips).where(eq(trips.slug, slug)).limit(1);
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Executor = typeof db | Tx;
+
+/**
+ * SHAN-750: an upload is read-then-write three times over (duplicate check,
+ * slug probe, insert), so two overlapping POSTs both read "no duplicate" and
+ * "slug free" under READ COMMITTED. The loser's insert then hit the slug
+ * unique key as a bare 500, or, with distinct slugs, a repeat upload got past
+ * SHAN-514. Running the whole upload inside this transaction-scoped advisory
+ * lock makes the waiter's reads see the first upload committed. The slug
+ * namespace is global, so the key is too; uploads are rare enough that
+ * serializing all of them costs nothing.
+ */
+export async function withTripCreateLock<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"trips:create"}, 0))`);
+    return fn(tx);
+  });
+}
+
+async function slugIsTaken(ex: Executor, slug: string): Promise<boolean> {
+  const [row] = await ex.select({ id: trips.id }).from(trips).where(eq(trips.slug, slug)).limit(1);
   return !!row;
 }
 
@@ -31,9 +51,9 @@ async function slugIsTaken(slug: string): Promise<boolean> {
  * on `.returning()`, so they call this to honor the TripFull contract instead
  * of hardcoding null. Anonymous trips (no ownerId) short-circuit with no query.
  */
-async function ownerNameFor(ownerId: string | null): Promise<string | null> {
+async function ownerNameFor(ownerId: string | null, ex: Executor = db): Promise<string | null> {
   if (!ownerId) return null;
-  const [row] = await db.select({ name: users.name }).from(users).where(eq(users.id, ownerId)).limit(1);
+  const [row] = await ex.select({ name: users.name }).from(users).where(eq(users.id, ownerId)).limit(1);
   return row?.name ?? null;
 }
 
@@ -72,10 +92,10 @@ export function normalizeTitle(title: string): string {
  * If the table ever grows, store the digest in a column at insert time and
  * compare against that instead of recomputing here.
  */
-export async function findDuplicateTrip(input: {
-  title: string | null;
-  html: string;
-}): Promise<DuplicateTrip | null> {
+export async function findDuplicateTrip(
+  input: { title: string | null; html: string },
+  ex: Executor = db,
+): Promise<DuplicateTrip | null> {
   const htmlHash = createHash("md5").update(input.html, "utf8").digest("hex");
 
   const matches = [sql`md5(${trips.html}) = ${htmlHash}`];
@@ -93,7 +113,7 @@ export async function findDuplicateTrip(input: {
     }
   }
 
-  const [row] = await db
+  const [row] = await ex
     .select({ slug: trips.slug, title: trips.title, createdAt: trips.createdAt })
     .from(trips)
     .where(or(...matches))
@@ -103,14 +123,17 @@ export async function findDuplicateTrip(input: {
   return row ?? null;
 }
 
-export async function createTrip(input: {
-  ownerId: string | null;
-  title: string | null;
-  html: string;
-  sourceFilename: string | null;
-}): Promise<TripFull> {
-  const slug = await generateUniqueSlug(input.title, slugIsTaken);
-  const [row] = await db
+export async function createTrip(
+  input: {
+    ownerId: string | null;
+    title: string | null;
+    html: string;
+    sourceFilename: string | null;
+  },
+  ex: Executor = db,
+): Promise<TripFull> {
+  const slug = await generateUniqueSlug(input.title, (candidate) => slugIsTaken(ex, candidate));
+  const [row] = await ex
     .insert(trips)
     .values({
       slug,
@@ -120,7 +143,7 @@ export async function createTrip(input: {
       sourceFilename: input.sourceFilename,
     })
     .returning();
-  return { ...row, ownerName: await ownerNameFor(row.ownerId) };
+  return { ...row, ownerName: await ownerNameFor(row.ownerId, ex) };
 }
 
 /**

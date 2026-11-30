@@ -15,6 +15,7 @@ import {
   getTripBySlug,
   updateTripBySlug,
   deleteTripBySlug,
+  withTripCreateLock,
 } from "./repo";
 
 export const tripsRoutes = new Hono();
@@ -184,25 +185,32 @@ tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), 
     : null;
   const title = providedTitle ?? titleFromHtml ?? filenameTitle ?? null;
 
-  if (!force) {
-    const existing = await findDuplicateTrip({ title, html });
-    if (existing) {
-      return c.json(
-        {
-          error: "This trip has already been uploaded",
-          code: "duplicate_trip",
-          existing: {
-            slug: existing.slug,
-            title: existing.title,
-            createdAt: existing.createdAt,
-          },
-        },
-        409,
-      );
+  // SHAN-750: the duplicate check and the insert share one locked
+  // transaction, so an overlapping upload of the same file waits and then
+  // reads this one as its duplicate instead of racing it for the slug.
+  const result = await withTripCreateLock(async (tx) => {
+    if (!force) {
+      const existing = await findDuplicateTrip({ title, html }, tx);
+      if (existing) return { existing };
     }
-  }
+    return { trip: await createTrip({ ownerId: userId, title, html, sourceFilename }, tx) };
+  });
 
-  const trip = await createTrip({ ownerId: userId, title, html, sourceFilename });
+  const { existing, trip } = result;
+  if (existing) {
+    return c.json(
+      {
+        error: "This trip has already been uploaded",
+        code: "duplicate_trip",
+        existing: {
+          slug: existing.slug,
+          title: existing.title,
+          createdAt: existing.createdAt,
+        },
+      },
+      409,
+    );
+  }
 
   return c.json(
     {
