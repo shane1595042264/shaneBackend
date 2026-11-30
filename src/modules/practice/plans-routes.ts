@@ -39,6 +39,7 @@ import {
   updateDay,
   updatePlan,
   upsertCompletion,
+  withPlanCreateLock,
   type PlanRow,
 } from "./plans-repo";
 import { buildPlanIcs } from "./plan-ics";
@@ -151,61 +152,79 @@ planRoutes.post(
   async (c) => {
     const userId = c.get("userId") as string;
     const body = c.req.valid("json");
-    const slug = await generateUniqueSlug(body.title, (s) => slugTaken(userId, s));
 
-    const plan = await createPlan({
-      userId,
-      slug,
-      title: body.title,
-      goal: body.goal ?? null,
-      description: body.description ?? null,
-      discipline: body.discipline ?? null,
-      status: body.status,
-      visibility: body.visibility,
-      startDate: body.startDate ?? null,
-      daysPerWeek: body.daysPerWeek ?? null,
-      sessionTime: body.sessionTime ?? null,
-      reminderMinutes: body.reminderMinutes ?? null,
-    });
+    // SHAN-752: the slug probe and every insert share one locked transaction,
+    // so a failure part-way leaves no half-built plan behind and an
+    // overlapping same-title create takes a suffixed slug instead of a 500.
+    const tree = await withPlanCreateLock(userId, async (tx) => {
+      const slug = await generateUniqueSlug(body.title, (s) => slugTaken(userId, s, tx));
 
-    // Nested authoring: positions come from array order, so an agent never has
-    // to compute them. Written sequentially rather than in one transaction
-    // because each level needs the parent id returned by the previous insert.
-    for (const [dayIdx, day] of (body.days ?? []).entries()) {
-      const dayRow = await createDay({
-        planId: plan.id,
-        position: dayIdx + 1,
-        label: day.label,
-        weekday: day.weekday ?? null,
-        notes: day.notes ?? null,
-      });
-      for (const [blockIdx, block] of (day.blocks ?? []).entries()) {
-        const blockRow = await createBlock({
-          dayId: dayRow.id,
-          position: blockIdx + 1,
-          title: block.title,
-          kind: block.kind,
-          mode: block.mode,
-          targetSeconds: block.targetSeconds ?? null,
-          targetReps: block.targetReps ?? null,
-          sets: block.sets,
-          restSeconds: block.restSeconds,
-          notes: block.notes ?? null,
-        });
-        if (block.steps?.length) {
-          await replaceSteps(
-            blockRow.id,
-            block.steps.map((s) => ({
-              text: s.text,
-              reps: s.reps ?? null,
-              durationSeconds: s.durationSeconds ?? null,
-            })),
+      const plan = await createPlan(
+        {
+          userId,
+          slug,
+          title: body.title,
+          goal: body.goal ?? null,
+          description: body.description ?? null,
+          discipline: body.discipline ?? null,
+          status: body.status,
+          visibility: body.visibility,
+          startDate: body.startDate ?? null,
+          daysPerWeek: body.daysPerWeek ?? null,
+          sessionTime: body.sessionTime ?? null,
+          reminderMinutes: body.reminderMinutes ?? null,
+        },
+        tx,
+      );
+
+      // Nested authoring: positions come from array order, so an agent never
+      // has to compute them. Sequential because each level needs the parent
+      // id returned by the previous insert.
+      for (const [dayIdx, day] of (body.days ?? []).entries()) {
+        const dayRow = await createDay(
+          {
+            planId: plan.id,
+            position: dayIdx + 1,
+            label: day.label,
+            weekday: day.weekday ?? null,
+            notes: day.notes ?? null,
+          },
+          tx,
+        );
+        for (const [blockIdx, block] of (day.blocks ?? []).entries()) {
+          const blockRow = await createBlock(
+            {
+              dayId: dayRow.id,
+              position: blockIdx + 1,
+              title: block.title,
+              kind: block.kind,
+              mode: block.mode,
+              targetSeconds: block.targetSeconds ?? null,
+              targetReps: block.targetReps ?? null,
+              sets: block.sets,
+              restSeconds: block.restSeconds,
+              notes: block.notes ?? null,
+            },
+            tx,
           );
+          if (block.steps?.length) {
+            await replaceSteps(
+              blockRow.id,
+              block.steps.map((s) => ({
+                text: s.text,
+                reps: s.reps ?? null,
+                durationSeconds: s.durationSeconds ?? null,
+              })),
+              tx,
+            );
+          }
         }
       }
-    }
 
-    return c.json({ plan: await getPlanTree(plan) }, 201);
+      return getPlanTree(plan, tx);
+    });
+
+    return c.json({ plan: tree }, 201);
   },
 );
 

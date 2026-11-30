@@ -29,7 +29,11 @@ const m = vi.hoisted(() => ({
   upsertCompletion: vi.fn(),
   listCompletions: vi.fn(),
   deleteCompletion: vi.fn(),
+  withPlanCreateLock: vi.fn(),
 }));
+
+// Stands in for the transaction withPlanCreateLock hands the create callback.
+const TX = { __tx: true };
 
 // Literal factory (no importOriginal): the real repo would pull @/db/client in.
 vi.mock("@/modules/practice/plans-repo", () => ({
@@ -133,6 +137,9 @@ beforeEach(() => {
   m.nextDayPosition.mockResolvedValue(1);
   m.nextBlockPosition.mockResolvedValue(1);
   m.replaceSteps.mockResolvedValue([]);
+  m.withPlanCreateLock.mockImplementation(async (_userId: string, fn: (tx: unknown) => unknown) =>
+    fn(TX),
+  );
 });
 
 describe("POST /api/practice/plans", () => {
@@ -171,6 +178,7 @@ describe("POST /api/practice/plans", () => {
         status: "draft",
         visibility: "private",
       }),
+      TX,
     );
     expect(m.createDay).not.toHaveBeenCalled();
   });
@@ -211,22 +219,78 @@ describe("POST /api/practice/plans", () => {
     expect(m.createDay).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ planId: PLAN_ID, position: 1, label: "Day 1 — Foundation", weekday: 1 }),
+      TX,
     );
     expect(m.createDay).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ position: 2, label: "Day 2 — Conditioning", weekday: null }),
+      TX,
     );
     expect(m.createBlock).toHaveBeenCalledTimes(2);
     expect(m.createBlock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ position: 2, title: "Windmill drills", mode: "reps", sets: 3 }),
+      TX,
     );
     expect(m.replaceSteps).toHaveBeenCalledTimes(1);
-    expect(m.replaceSteps).toHaveBeenCalledWith(BLOCK_ID, [
-      { text: "10 neck circles", reps: null, durationSeconds: null },
-      { text: "10 hip openers", reps: 10, durationSeconds: null },
-      { text: "10 hollow rocks", reps: 10, durationSeconds: null },
-    ]);
+    expect(m.replaceSteps).toHaveBeenCalledWith(
+      BLOCK_ID,
+      [
+        { text: "10 neck circles", reps: null, durationSeconds: null },
+        { text: "10 hip openers", reps: 10, durationSeconds: null },
+        { text: "10 hollow rocks", reps: 10, durationSeconds: null },
+      ],
+      TX,
+    );
+  });
+
+  it("runs the slug probe, every insert and the tree read inside the caller's create lock (SHAN-752)", async () => {
+    const res = await app.request("/api/practice/plans", {
+      method: "POST",
+      headers: auth(),
+      body: JSON.stringify({
+        title: "Learn the windmill",
+        days: [{ label: "Day 1", blocks: [{ title: "Warm-up", steps: [{ text: "neck circles" }] }] }],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    expect(m.withPlanCreateLock).toHaveBeenCalledTimes(1);
+    expect(m.withPlanCreateLock).toHaveBeenCalledWith("u1", expect.any(Function));
+    expect(m.slugTaken).toHaveBeenCalledWith("u1", "learn-the-windmill", TX);
+    expect(m.createPlan).toHaveBeenCalledWith(expect.anything(), TX);
+    expect(m.createDay).toHaveBeenCalledWith(expect.anything(), TX);
+    expect(m.createBlock).toHaveBeenCalledWith(expect.anything(), TX);
+    expect(m.replaceSteps).toHaveBeenCalledWith(BLOCK_ID, expect.any(Array), TX);
+    expect(m.getPlanTree).toHaveBeenCalledWith(planRow, TX);
+  });
+
+  it("stops at the first failed insert and lets it reject the whole locked create (SHAN-752)", async () => {
+    m.createDay.mockResolvedValueOnce(dayRow).mockRejectedValueOnce(new Error("connection lost"));
+    const res = await app.request("/api/practice/plans", {
+      method: "POST",
+      headers: auth(),
+      body: JSON.stringify({ title: "x", days: [{ label: "Day 1" }, { label: "Day 2" }, { label: "Day 3" }] }),
+    });
+
+    expect(res.status).toBe(500);
+    // The error escapes the callback, which is what rolls the transaction back.
+    await expect(m.withPlanCreateLock.mock.results[0].value).rejects.toThrow("connection lost");
+    expect(m.createDay).toHaveBeenCalledTimes(2);
+    expect(m.getPlanTree).not.toHaveBeenCalled();
+  });
+
+  it("takes a suffixed slug when the lock's re-read finds the title taken (SHAN-752)", async () => {
+    m.slugTaken.mockResolvedValueOnce(true).mockResolvedValue(false);
+    const res = await app.request("/api/practice/plans", {
+      method: "POST",
+      headers: auth(),
+      body: JSON.stringify({ title: "Learn the windmill" }),
+    });
+
+    expect(res.status).toBe(201);
+    const { slug } = m.createPlan.mock.calls[0][0];
+    expect(slug).toMatch(/^learn-the-windmill-[a-z2-9]{4}$/);
   });
 
   it("rejects an unknown block kind", async () => {
@@ -493,6 +557,7 @@ describe("calendar settings (SHAN-473)", () => {
     expect(res.status).toBe(201);
     expect(m.createPlan).toHaveBeenCalledWith(
       expect.objectContaining({ sessionTime: "07:30", reminderMinutes: 15 }),
+      TX,
     );
   });
 
@@ -505,6 +570,7 @@ describe("calendar settings (SHAN-473)", () => {
     expect(res.status).toBe(201);
     expect(m.createPlan).toHaveBeenCalledWith(
       expect.objectContaining({ sessionTime: null, reminderMinutes: null }),
+      TX,
     );
   });
 

@@ -86,8 +86,33 @@ export interface StepRow {
 
 // ----- Plans -----
 
-export async function slugTaken(userId: string, slug: string): Promise<boolean> {
-  const [row] = await db
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Executor = typeof db | Tx;
+
+/**
+ * SHAN-752: POST /plans writes the plan, then every nested day, block and step,
+ * after an unlocked slug probe. Run on their own, a failure part-way left a
+ * half-built plan committed behind a 500 (and the retry a second, suffixed
+ * plan), and two overlapping same-title creates both read the slug as free, so
+ * the loser hit training_plans_user_slug_unique as a bare 500. Running the
+ * whole create in this transaction makes it all-or-nothing, and the advisory
+ * lock makes an overlapping create wait and then see the first slug taken.
+ * Slugs are unique per user, so the key is too.
+ */
+export async function withPlanCreateLock<T>(
+  userId: string,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`training-plans:create:${userId}`}, 0))`,
+    );
+    return fn(tx);
+  });
+}
+
+export async function slugTaken(userId: string, slug: string, ex: Executor = db): Promise<boolean> {
+  const [row] = await ex
     .select({ id: trainingPlans.id })
     .from(trainingPlans)
     .where(and(eq(trainingPlans.userId, userId), eq(trainingPlans.slug, slug)))
@@ -95,21 +120,24 @@ export async function slugTaken(userId: string, slug: string): Promise<boolean> 
   return Boolean(row);
 }
 
-export async function createPlan(input: {
-  userId: string;
-  slug: string;
-  title: string;
-  goal: string | null;
-  description: string | null;
-  discipline: string | null;
-  status: PlanStatus;
-  visibility: PlanVisibility;
-  startDate: string | null;
-  daysPerWeek: number | null;
-  sessionTime: string | null;
-  reminderMinutes: number | null;
-}): Promise<PlanRow> {
-  const [row] = await db.insert(trainingPlans).values(input).returning();
+export async function createPlan(
+  input: {
+    userId: string;
+    slug: string;
+    title: string;
+    goal: string | null;
+    description: string | null;
+    discipline: string | null;
+    status: PlanStatus;
+    visibility: PlanVisibility;
+    startDate: string | null;
+    daysPerWeek: number | null;
+    sessionTime: string | null;
+    reminderMinutes: number | null;
+  },
+  ex: Executor = db,
+): Promise<PlanRow> {
+  const [row] = await ex.insert(trainingPlans).values(input).returning();
   return row as PlanRow;
 }
 
@@ -211,14 +239,17 @@ export async function nextDayPosition(planId: string): Promise<number> {
   return (row?.max ?? 0) + 1;
 }
 
-export async function createDay(input: {
-  planId: string;
-  position: number;
-  label: string;
-  weekday: number | null;
-  notes: string | null;
-}): Promise<DayRow> {
-  const [row] = await db.insert(trainingPlanDays).values(input).returning();
+export async function createDay(
+  input: {
+    planId: string;
+    position: number;
+    label: string;
+    weekday: number | null;
+    notes: string | null;
+  },
+  ex: Executor = db,
+): Promise<DayRow> {
+  const [row] = await ex.insert(trainingPlanDays).values(input).returning();
   return row as DayRow;
 }
 
@@ -261,19 +292,22 @@ export async function nextBlockPosition(dayId: string): Promise<number> {
   return (row?.max ?? 0) + 1;
 }
 
-export async function createBlock(input: {
-  dayId: string;
-  position: number;
-  title: string;
-  kind: BlockKind;
-  mode: BlockMode;
-  targetSeconds: number | null;
-  targetReps: number | null;
-  sets: number;
-  restSeconds: number;
-  notes: string | null;
-}): Promise<BlockRow> {
-  const [row] = await db.insert(trainingPlanBlocks).values(input).returning();
+export async function createBlock(
+  input: {
+    dayId: string;
+    position: number;
+    title: string;
+    kind: BlockKind;
+    mode: BlockMode;
+    targetSeconds: number | null;
+    targetReps: number | null;
+    sets: number;
+    restSeconds: number;
+    notes: string | null;
+  },
+  ex: Executor = db,
+): Promise<BlockRow> {
+  const [row] = await ex.insert(trainingPlanBlocks).values(input).returning();
   return row as BlockRow;
 }
 
@@ -326,8 +360,10 @@ export async function deleteBlock(blockId: string): Promise<boolean> {
 export async function replaceSteps(
   blockId: string,
   steps: { text: string; reps: number | null; durationSeconds: number | null }[],
+  ex: Executor = db,
 ): Promise<StepRow[]> {
-  return db.transaction(async (tx) => {
+  // Inside an outer transaction (SHAN-752's create) this is a savepoint.
+  return ex.transaction(async (tx) => {
     await tx.delete(trainingPlanSteps).where(eq(trainingPlanSteps.blockId, blockId));
     if (steps.length === 0) return [];
     const rows = await tx
@@ -345,8 +381,8 @@ export interface PlanTree extends PlanRow {
 }
 
 /** One plan with every day, block and step, ordered by position. Four queries. */
-export async function getPlanTree(plan: PlanRow): Promise<PlanTree> {
-  const days = (await db
+export async function getPlanTree(plan: PlanRow, ex: Executor = db): Promise<PlanTree> {
+  const days = (await ex
     .select()
     .from(trainingPlanDays)
     .where(eq(trainingPlanDays.planId, plan.id))
@@ -354,7 +390,7 @@ export async function getPlanTree(plan: PlanRow): Promise<PlanTree> {
 
   const dayIds = days.map((d) => d.id);
   const blocks = dayIds.length
-    ? ((await db
+    ? ((await ex
         .select()
         .from(trainingPlanBlocks)
         .where(inArray(trainingPlanBlocks.dayId, dayIds))
@@ -363,7 +399,7 @@ export async function getPlanTree(plan: PlanRow): Promise<PlanTree> {
 
   const blockIds = blocks.map((b) => b.id);
   const steps = blockIds.length
-    ? ((await db
+    ? ((await ex
         .select()
         .from(trainingPlanSteps)
         .where(inArray(trainingPlanSteps.blockId, blockIds))
