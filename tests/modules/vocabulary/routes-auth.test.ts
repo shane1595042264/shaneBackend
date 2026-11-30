@@ -11,11 +11,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 import { __resetRateLimitBuckets } from "@/modules/shared/rate-limit";
 
-const { mockSelect, mockInsert, mockUpdate, mockDelete } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockUpdate, mockDelete, mockExecute, mockTransaction, mockSql } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
   mockUpdate: vi.fn(),
   mockDelete: vi.fn(),
+  mockExecute: vi.fn(),
+  mockTransaction: vi.fn(),
+  mockSql: vi.fn(),
 }));
 
 vi.mock("@/db/client", () => ({
@@ -24,6 +27,8 @@ vi.mock("@/db/client", () => ({
     insert: mockInsert,
     update: mockUpdate,
     delete: mockDelete,
+    execute: mockExecute,
+    transaction: mockTransaction,
   },
 }));
 
@@ -43,7 +48,7 @@ vi.mock("drizzle-orm", () => ({
   or: vi.fn((...args: unknown[]) => ({ or: args })),
   desc: vi.fn(),
   ilike: vi.fn(),
-  sql: vi.fn(),
+  sql: mockSql,
   inArray: vi.fn((c: unknown, vs: unknown[]) => ({ inArray: { c, vs } })),
 }));
 
@@ -94,6 +99,10 @@ import { enrichWord } from "@/modules/vocabulary/ai-enricher";
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRateLimitBuckets();
+  // SHAN-753: the key lock's transaction hands the route the same mocked builders.
+  mockTransaction.mockImplementation((fn: (tx: unknown) => unknown) =>
+    fn({ select: mockSelect, insert: mockInsert, update: mockUpdate, execute: mockExecute })
+  );
 });
 
 const app = new Hono().route("/api/vocabulary", vocabularyRoutes);
@@ -922,5 +931,76 @@ describe("PUT /api/vocabulary/words/:id — rename into an existing key (SHAN-74
     });
     expect(res.status).toBe(200);
     expect(mockSelect).toHaveBeenCalledTimes(1);
+  });
+});
+
+// SHAN-753: vocab_words has no unique key behind POST's 409, and the check and
+// the insert straddle the AI enrichment, so two overlapping creates of one word
+// both read "no duplicate". The check that counts runs again under an advisory
+// lock keyed on (language, word), beside the insert. The knowledge module takes
+// the same key, so the two create paths serialize against each other.
+describe("POST /api/vocabulary/words — overlapping creates (SHAN-753)", () => {
+  const winner = { id: otherWordId, word: "hello", language: "en" };
+
+  function lockKeys() {
+    return mockSql.mock.calls
+      .filter(([strings]) => String((strings as TemplateStringsArray).raw?.join("?")).includes("pg_advisory_xact_lock"))
+      .map(([, key]) => key);
+  }
+
+  it("answers 409 with the word that committed first and writes nothing", async () => {
+    selectRowsSeq([], [winner]);
+    const res = await app.request("/api/vocabulary/words", {
+      method: "POST",
+      headers: jwtHeaders(),
+      body: JSON.stringify({ word: "hello", language: "en", autoEnrich: false }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: '"hello" already exists in en', existingWord: winner });
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it("re-checks and inserts inside the key lock, after the enrichment", async () => {
+    selectRowsSeq([], []);
+    insertReturning({ id: validId });
+    let lockedDuringEnrich: boolean | null = null;
+    vi.mocked(enrichWord).mockImplementationOnce(async () => {
+      lockedDuringEnrich = mockTransaction.mock.calls.length > 0;
+      return {} as Awaited<ReturnType<typeof enrichWord>>;
+    });
+    const res = await app.request("/api/vocabulary/words", {
+      method: "POST",
+      headers: jwtHeaders(),
+      body: JSON.stringify({ word: "hello", language: "en" }),
+    });
+    expect(res.status).toBe(201);
+    expect(lockedDuringEnrich).toBe(false);
+    expect(mockExecute).toHaveBeenCalledTimes(1);
+    expect(lockKeys()).toEqual(['vocab-words:["en","hello"]']);
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("a rename checks and writes under the target key's lock", async () => {
+    selectRowsSeq([{ createdBy: "u-shane", word: "helo", language: "en" }], []);
+    updateReturning({ id: validId });
+    const res = await app.request(`/api/vocabulary/words/${validId}`, {
+      method: "PUT",
+      headers: jwtHeaders(),
+      body: JSON.stringify({ word: "hello" }),
+    });
+    expect(res.status).toBe(200);
+    expect(lockKeys()).toEqual(['vocab-words:["en","hello"]']);
+  });
+
+  it("an edit that keeps the key takes no lock", async () => {
+    selectRowsSeq([{ createdBy: "u-shane", word: "hello", language: "en" }]);
+    updateReturning({ id: validId });
+    const res = await app.request(`/api/vocabulary/words/${validId}`, {
+      method: "PUT",
+      headers: jwtHeaders(),
+      body: JSON.stringify({ definition: "a greeting" }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockTransaction).not.toHaveBeenCalled();
   });
 });

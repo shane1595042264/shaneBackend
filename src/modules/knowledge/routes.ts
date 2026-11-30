@@ -6,6 +6,7 @@ import { vocabWords, vocabConnections } from "@/db/schema";
 import { desc, eq, ne, and, or, ilike, sql, inArray } from "drizzle-orm";
 import { enrichWord } from "@/modules/vocabulary/ai-enricher";
 import { enrichPatch } from "@/modules/vocabulary/enrich-patch";
+import { withVocabKeyLock, type Tx } from "@/modules/vocabulary/key-lock";
 import { classifyNote } from "./classifier";
 import { postToBilibili } from "./bilibili";
 import { ingestSingle, mergeSource, type CallerSource } from "./ingest";
@@ -450,23 +451,25 @@ knowledgeRoutes.post(
   const body = c.req.valid("json");
   const userId = c.get("userId") as string;
 
-  const [existing] = await db
-    .select()
-    .from(vocabWords)
-    .where(
-      and(
-        eq(vocabWords.word, body.word),
-        eq(vocabWords.language, body.language),
-        eq(vocabWords.category, body.category ?? "vocabulary")
-      )
-    );
-
-  if (existing) {
-    return c.json(
-      { error: `"${body.word}" already exists in ${body.category}/${body.language}`, existingEntry: existing },
+  const sameKey = (ex: typeof db | Tx) =>
+    ex
+      .select()
+      .from(vocabWords)
+      .where(
+        and(
+          eq(vocabWords.word, body.word),
+          eq(vocabWords.language, body.language),
+          eq(vocabWords.category, body.category ?? "vocabulary")
+        )
+      );
+  const conflict = (existingEntry: unknown) =>
+    c.json(
+      { error: `"${body.word}" already exists in ${body.category}/${body.language}`, existingEntry },
       409
     );
-  }
+
+  const [existing] = await sameKey(db);
+  if (existing) return conflict(existing);
 
   let enriched: Partial<typeof body> = {};
   if (body.autoEnrich !== false && body.category === "vocabulary") {
@@ -477,21 +480,31 @@ knowledgeRoutes.post(
     }
   }
 
-  const [entry] = await db
-    .insert(vocabWords)
-    .values({
-      word: body.word,
-      language: body.language,
-      category: body.category ?? "vocabulary",
-      definition: body.definition || enriched.definition || null,
-      pronunciation: body.pronunciation || enriched.pronunciation || null,
-      partOfSpeech: body.partOfSpeech || enriched.partOfSpeech || null,
-      exampleSentence: body.exampleSentence || enriched.exampleSentence || null,
-      labels: body.labels || enriched.labels || [],
-      aiMetadata: body.autoEnrich !== false ? { enrichedAt: new Date().toISOString() } : null,
-      createdBy: userId,
-    })
-    .returning();
+  // SHAN-753: the check above is only the cheap early answer. An overlapping
+  // create of this card may have committed during the enrichment, so the
+  // check that counts runs again under the key lock, beside the insert.
+  const result = await withVocabKeyLock(body.word, body.language, async (tx) => {
+    const [clash] = await sameKey(tx);
+    if (clash) return { clash };
+    const [entry] = await tx
+      .insert(vocabWords)
+      .values({
+        word: body.word,
+        language: body.language,
+        category: body.category ?? "vocabulary",
+        definition: body.definition || enriched.definition || null,
+        pronunciation: body.pronunciation || enriched.pronunciation || null,
+        partOfSpeech: body.partOfSpeech || enriched.partOfSpeech || null,
+        exampleSentence: body.exampleSentence || enriched.exampleSentence || null,
+        labels: body.labels || enriched.labels || [],
+        aiMetadata: body.autoEnrich !== false ? { enrichedAt: new Date().toISOString() } : null,
+        createdBy: userId,
+      })
+      .returning();
+    return { entry };
+  });
+  if ("clash" in result) return conflict(result.clash);
+  const { entry } = result;
 
   // Fire-and-forget: post to Bilibili
   postToBilibili(entry).catch(() => {});
@@ -566,25 +579,8 @@ knowledgeRoutes.put(
     const word = body.word ?? existing.word;
     const language = body.language ?? existing.language;
     const category = body.category ?? existing.category;
-    if (word !== existing.word || language !== existing.language || category !== existing.category) {
-      const [clash] = await db
-        .select()
-        .from(vocabWords)
-        .where(
-          and(
-            eq(vocabWords.word, word),
-            eq(vocabWords.language, language),
-            eq(vocabWords.category, category),
-            ne(vocabWords.id, id)
-          )
-        );
-      if (clash) {
-        return c.json(
-          { error: `"${word}" already exists in ${category}/${language}`, existingEntry: clash },
-          409
-        );
-      }
-    }
+    const keyMoves =
+      word !== existing.word || language !== existing.language || category !== existing.category;
 
     // Derive long_term_memorized from the (normalized) location set — never trust
     // a client-supplied flag. Only touch these columns when the caller sent them.
@@ -603,36 +599,68 @@ knowledgeRoutes.put(
 
     const isDelta =
       addMemorizationLocations !== undefined || removeMemorizationLocations !== undefined;
-    const [updated] = isDelta
-      ? await db.transaction(async (tx) => {
-          // FOR UPDATE serializes this against practice's append (vocab-srs-repo),
-          // which takes the same lock, so neither can write from a stale read.
-          const [row] = await tx
-            .select({ locations: vocabWords.memorizationLocations })
-            .from(vocabWords)
-            .where(eq(vocabWords.id, id))
-            .for("update");
-          if (!row) return [];
-          const locations = applyLocationDelta(
-            row.locations,
-            addMemorizationLocations,
-            removeMemorizationLocations
-          );
-          return tx
-            .update(vocabWords)
-            .set({
-              ...patch,
-              memorizationLocations: locations,
-              longTermMemorized: computeLongTermMemorized(locations),
-            })
-            .where(eq(vocabWords.id, id))
-            .returning();
+    const applyDelta = async (tx: Tx) => {
+      // FOR UPDATE serializes this against practice's append (vocab-srs-repo),
+      // which takes the same lock, so neither can write from a stale read.
+      const [row] = await tx
+        .select({ locations: vocabWords.memorizationLocations })
+        .from(vocabWords)
+        .where(eq(vocabWords.id, id))
+        .for("update");
+      if (!row) return [];
+      const locations = applyLocationDelta(
+        row.locations,
+        addMemorizationLocations,
+        removeMemorizationLocations
+      );
+      return tx
+        .update(vocabWords)
+        .set({
+          ...patch,
+          memorizationLocations: locations,
+          longTermMemorized: computeLongTermMemorized(locations),
         })
-      : await db
-          .update(vocabWords)
-          .set(patch)
-          .where(eq(vocabWords.id, id))
-          .returning();
+        .where(eq(vocabWords.id, id))
+        .returning();
+    };
+    // Inside the key lock's transaction when a rename passes one in.
+    const write = (tx?: Tx) =>
+      isDelta
+        ? tx
+          ? applyDelta(tx)
+          : db.transaction(applyDelta)
+        : (tx ?? db).update(vocabWords).set(patch).where(eq(vocabWords.id, id)).returning();
+
+    let updated;
+    if (keyMoves) {
+      // SHAN-753: under the key lock, so a create of the target key can't
+      // land between this check and the rename.
+      const result = await withVocabKeyLock(word, language, async (tx) => {
+        const [clash] = await tx
+          .select()
+          .from(vocabWords)
+          .where(
+            and(
+              eq(vocabWords.word, word),
+              eq(vocabWords.language, language),
+              eq(vocabWords.category, category),
+              ne(vocabWords.id, id)
+            )
+          );
+        if (clash) return { clash };
+        const [row] = await write(tx);
+        return { row };
+      });
+      if ("clash" in result) {
+        return c.json(
+          { error: `"${word}" already exists in ${category}/${language}`, existingEntry: result.clash },
+          409
+        );
+      }
+      updated = result.row;
+    } else {
+      [updated] = await write();
+    }
 
     if (!updated) return c.json({ error: "Entry not found" }, 404);
     return c.json({ entry: updated });

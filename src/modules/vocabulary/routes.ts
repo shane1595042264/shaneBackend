@@ -6,6 +6,7 @@ import { vocabWords, vocabConnections } from "@/db/schema";
 import { desc, eq, ne, and, or, ilike, sql, inArray } from "drizzle-orm";
 import { enrichWord } from "./ai-enricher";
 import { enrichPatch } from "./enrich-patch";
+import { withVocabKeyLock, type Tx } from "./key-lock";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { likeContains } from "@/modules/shared/like";
@@ -167,17 +168,16 @@ vocabularyRoutes.post(
     const userId = c.get("userId") as string;
 
     // Check for duplicate word+language
-    const [existing] = await db
-      .select()
-      .from(vocabWords)
-      .where(and(eq(vocabWords.word, body.word), eq(vocabWords.language, body.language)));
+    const sameKey = (ex: typeof db | Tx) =>
+      ex
+        .select()
+        .from(vocabWords)
+        .where(and(eq(vocabWords.word, body.word), eq(vocabWords.language, body.language)));
+    const conflict = (existingWord: unknown) =>
+      c.json({ error: `"${body.word}" already exists in ${body.language}`, existingWord }, 409);
 
-    if (existing) {
-      return c.json(
-        { error: `"${body.word}" already exists in ${body.language}`, existingWord: existing },
-        409
-      );
-    }
+    const [existing] = await sameKey(db);
+    if (existing) return conflict(existing);
 
     let enriched: Partial<typeof body> = {};
     if (body.autoEnrich !== false) {
@@ -188,22 +188,31 @@ vocabularyRoutes.post(
       }
     }
 
-    const [word] = await db
-      .insert(vocabWords)
-      .values({
-        word: body.word,
-        language: body.language,
-        definition: body.definition || enriched.definition || null,
-        pronunciation: body.pronunciation || enriched.pronunciation || null,
-        partOfSpeech: body.partOfSpeech || enriched.partOfSpeech || null,
-        exampleSentence: body.exampleSentence || enriched.exampleSentence || null,
-        labels: body.labels || enriched.labels || [],
-        aiMetadata: body.autoEnrich !== false ? { enrichedAt: new Date().toISOString() } : null,
-        createdBy: userId,
-      })
-      .returning();
+    // SHAN-753: the check above is only the cheap early answer. An overlapping
+    // create of this word may have committed during the enrichment, so the
+    // check that counts runs again under the key lock, beside the insert.
+    const result = await withVocabKeyLock(body.word, body.language, async (tx) => {
+      const [clash] = await sameKey(tx);
+      if (clash) return { clash };
+      const [word] = await tx
+        .insert(vocabWords)
+        .values({
+          word: body.word,
+          language: body.language,
+          definition: body.definition || enriched.definition || null,
+          pronunciation: body.pronunciation || enriched.pronunciation || null,
+          partOfSpeech: body.partOfSpeech || enriched.partOfSpeech || null,
+          exampleSentence: body.exampleSentence || enriched.exampleSentence || null,
+          labels: body.labels || enriched.labels || [],
+          aiMetadata: body.autoEnrich !== false ? { enrichedAt: new Date().toISOString() } : null,
+          createdBy: userId,
+        })
+        .returning();
+      return { word };
+    });
+    if ("clash" in result) return conflict(result.clash);
 
-    return c.json({ word }, 201);
+    return c.json({ word: result.word }, 201);
   }
 );
 
@@ -248,21 +257,33 @@ vocabularyRoutes.put(
     // trip over duplicates that predate it.
     const word = body.word ?? existing.word;
     const language = body.language ?? existing.language;
-    if (word !== existing.word || language !== existing.language) {
-      const [clash] = await db
-        .select()
-        .from(vocabWords)
-        .where(and(eq(vocabWords.word, word), eq(vocabWords.language, language), ne(vocabWords.id, id)));
-      if (clash) {
-        return c.json({ error: `"${word}" already exists in ${language}`, existingWord: clash }, 409);
-      }
-    }
+    const write = (ex: typeof db | Tx) =>
+      ex
+        .update(vocabWords)
+        .set({ ...body, updatedAt: new Date() })
+        .where(eq(vocabWords.id, id))
+        .returning();
 
-    const [updated] = await db
-      .update(vocabWords)
-      .set({ ...body, updatedAt: new Date() })
-      .where(eq(vocabWords.id, id))
-      .returning();
+    let updated;
+    if (word !== existing.word || language !== existing.language) {
+      // SHAN-753: under the key lock, so a create of the target key can't
+      // land between this check and the rename.
+      const result = await withVocabKeyLock(word, language, async (tx) => {
+        const [clash] = await tx
+          .select()
+          .from(vocabWords)
+          .where(and(eq(vocabWords.word, word), eq(vocabWords.language, language), ne(vocabWords.id, id)));
+        if (clash) return { clash };
+        const [row] = await write(tx);
+        return { row };
+      });
+      if ("clash" in result) {
+        return c.json({ error: `"${word}" already exists in ${language}`, existingWord: result.clash }, 409);
+      }
+      updated = result.row;
+    } else {
+      [updated] = await write(db);
+    }
 
     if (!updated) return c.json({ error: "Word not found" }, 404);
     return c.json({ word: updated });

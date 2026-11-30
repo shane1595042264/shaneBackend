@@ -101,6 +101,10 @@ import { enrichWord } from "@/modules/vocabulary/ai-enricher";
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRateLimitBuckets();
+  // SHAN-753: the key lock's transaction hands the route the same mocked builders.
+  mockTransaction.mockImplementation((fn: (tx: unknown) => unknown) =>
+    fn({ select: mockSelect, insert: mockInsert, update: mockUpdate, execute: mockExecute })
+  );
 });
 
 const app = new Hono().route("/api/knowledge", knowledgeRoutes);
@@ -1235,5 +1239,125 @@ describe("PUT /api/knowledge/entries/:id — rename into an existing key (SHAN-7
     });
     expect(res.status).toBe(200);
     expect(mockSelect).toHaveBeenCalledTimes(1);
+  });
+});
+
+// SHAN-753: vocab_words has no unique key behind POST's 409, and the check and
+// the insert straddle the AI enrichment, so two overlapping creates of one card
+// both read "no duplicate". The check that counts runs again under an advisory
+// lock keyed on (language, word), beside the insert.
+describe("POST /api/knowledge/entries — overlapping creates (SHAN-753)", () => {
+  const authHeaders = { "Content-Type": "application/json", "X-Test-User": "user-1" };
+  const winner = { id: "22222222-2222-2222-2222-222222222222", word: "hello", language: "en", category: "vocabulary" };
+
+  function selectSeq(...rowsList: unknown[][]) {
+    for (const rows of rowsList) {
+      mockSelect.mockImplementationOnce(() => ({
+        from: () => ({ where: () => Promise.resolve(rows) }),
+      }));
+    }
+  }
+
+  function lockKeys() {
+    return mockSql.mock.calls
+      .filter(([strings]) => String((strings as TemplateStringsArray).raw?.join("?")).includes("pg_advisory_xact_lock"))
+      .map(([, key]) => key);
+  }
+
+  it("answers 409 with the card that committed first and writes nothing", async () => {
+    selectSeq([], [winner]);
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello", language: "en", autoEnrich: false }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: '"hello" already exists in vocabulary/en',
+      existingEntry: winner,
+    });
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it("re-checks and inserts inside the key lock", async () => {
+    selectSeq([], []);
+    insertReturning({ id: winner.id });
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello", language: "en", autoEnrich: false }),
+    });
+    expect(res.status).toBe(201);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockExecute).toHaveBeenCalledTimes(1);
+    expect(lockKeys()).toEqual(['vocab-words:["en","hello"]']);
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("enriches before taking the lock, never while holding it", async () => {
+    selectSeq([], []);
+    insertReturning({ id: winner.id });
+    let lockedDuringEnrich: boolean | null = null;
+    vi.mocked(enrichWord).mockImplementationOnce(async () => {
+      lockedDuringEnrich = mockTransaction.mock.calls.length > 0;
+      return {};
+    });
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello", language: "en", category: "vocabulary" }),
+    });
+    expect(res.status).toBe(201);
+    expect(lockedDuringEnrich).toBe(false);
+  });
+
+  it("does not enrich or lock when the cheap pre-check already finds the card", async () => {
+    selectSeq([winner]);
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello", language: "en", category: "vocabulary" }),
+    });
+    expect(res.status).toBe(409);
+    expect(enrichWord).not.toHaveBeenCalled();
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("a rename checks and writes under the target key's lock", async () => {
+    selectSeq([{ createdBy: "user-1", word: "helo", language: "en", category: "vocabulary" }], []);
+    updateReturning([{ id: winner.id }]);
+    const res = await app.request(`/api/knowledge/entries/${winner.id}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello" }),
+    });
+    expect(res.status).toBe(200);
+    expect(lockKeys()).toEqual(['vocab-words:["en","hello"]']);
+  });
+
+  it("a rename with a location delta stays in the one lock transaction", async () => {
+    const forFn = vi.fn(() => Promise.resolve([{ locations: ["Gym"] }]));
+    const setFn = vi.fn(() => ({
+      where: () => ({ returning: () => Promise.resolve([{ id: winner.id }]) }),
+    }));
+    selectSeq([{ createdBy: "user-1", word: "helo", language: "en", category: "vocabulary" }]);
+    const tx = {
+      execute: mockExecute,
+      select: vi
+        .fn()
+        .mockImplementationOnce(() => ({ from: () => ({ where: () => Promise.resolve([]) }) }))
+        .mockImplementationOnce(() => ({ from: () => ({ where: () => ({ for: forFn }) }) })),
+      update: () => ({ set: setFn }),
+    };
+    mockTransaction.mockImplementation((fn: (t: typeof tx) => unknown) => fn(tx));
+    const res = await app.request(`/api/knowledge/entries/${winner.id}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "hello", addMemorizationLocations: ["PMG"] }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(forFn).toHaveBeenCalledWith("update");
+    expect((setFn.mock.calls[0] as unknown[])[0]).toMatchObject({ word: "hello", memorizationLocations: ["Gym", "PMG"] });
   });
 });
