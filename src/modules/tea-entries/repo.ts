@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/client";
 import { teaEntries } from "@/db/schema";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
@@ -116,10 +116,28 @@ export async function updateTeaEntry(
   authorId: string,
   patch: { title?: string | null; content?: string; pin?: string },
 ): Promise<TeaEntryRow | null> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
-  if (patch.title !== undefined) set.title = patch.title;
-  if (patch.content !== undefined) set.content = patch.content;
-  if (patch.pin !== undefined) set.pin = patch.pin;
+  const set: Record<string, unknown> = {};
+  // SHAN-754: the edit page always sends title, content and pin, so a Save
+  // that changes nothing used to move updatedAt and tag the entry "edited"
+  // for good. Stamp now() only when a patched field differs from the stored
+  // one. Decided inside the UPDATE (the SET reads the old row), like
+  // stampIfChanged in shared/edit-stamp.ts, so there is no read-then-write gap.
+  const changed: SQL[] = [];
+  if (patch.title !== undefined) {
+    set.title = patch.title;
+    changed.push(sql`${teaEntries.title} is distinct from ${patch.title}`);
+  }
+  if (patch.content !== undefined) {
+    set.content = patch.content;
+    changed.push(sql`${teaEntries.content} is distinct from ${patch.content}`);
+  }
+  if (patch.pin !== undefined) {
+    set.pin = patch.pin;
+    changed.push(sql`${teaEntries.pin} is distinct from ${patch.pin}`);
+  }
+  set.updatedAt = changed.length
+    ? sql`case when ${or(...changed)} then now() else ${teaEntries.updatedAt} end`
+    : new Date();
 
   const [row] = await db
     .update(teaEntries)

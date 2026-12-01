@@ -10,18 +10,20 @@ const { mockSelect, mockInsert, mockDelete, mockUpdate } = vi.hoisted(() => ({
 vi.mock("@/db/client", () => ({
   db: { select: mockSelect, insert: mockInsert, delete: mockDelete, update: mockUpdate },
 }));
-vi.mock("@/db/schema", () => ({
-  teaEntries: {
-    id: {},
-    authorId: {},
-    title: {},
-    createdAt: {},
-    updatedAt: {},
-  },
+const teaEntriesMock = vi.hoisted(() => ({
+  id: { col: "id" },
+  authorId: { col: "authorId" },
+  title: { col: "title" },
+  content: { col: "content" },
+  pin: { col: "pin" },
+  createdAt: { col: "createdAt" },
+  updatedAt: { col: "updatedAt" },
 }));
+vi.mock("@/db/schema", () => ({ teaEntries: teaEntriesMock }));
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((c: unknown, v: unknown) => ({ c, v })),
   and: vi.fn((...args: unknown[]) => ({ and: args })),
+  or: vi.fn((...args: unknown[]) => ({ or: args })),
   lt: vi.fn((c: unknown, v: unknown) => ({ lt: [c, v] })),
   desc: vi.fn((c: unknown) => ({ c, dir: "desc" })),
   sql: Object.assign(
@@ -207,6 +209,39 @@ describe("updateTeaEntry", () => {
     const chain = updateChain([]);
     mockUpdate.mockReturnValue(chain);
     expect(await updateTeaEntry("tea-1", "u-other", { content: "x" })).toBeNull();
+  });
+
+  // SHAN-754: a Save that changes nothing must keep the old updatedAt, so the
+  // stamp is a CASE over the patched fields rather than a JS Date.
+  it("stamps updatedAt only when a patched field differs from the stored one", async () => {
+    const chain = updateChain([{ id: "tea-1" }]);
+    mockUpdate.mockReturnValue(chain);
+    await updateTeaEntry("tea-1", "u1", { title: null, content: "C", pin: "1234" });
+    const setArg = chain.set.mock.calls[0][0] as Record<string, any>;
+    expect(setArg.updatedAt).not.toBeInstanceOf(Date);
+    expect(setArg.updatedAt.strings.join("?")).toBe("case when ? then now() else ? end");
+    const [changed, fallback] = setArg.updatedAt.values;
+    expect(fallback).toBe(teaEntriesMock.updatedAt);
+    const checks = changed.or as Array<{ strings: TemplateStringsArray; values: unknown[] }>;
+    expect(checks.map((c) => c.strings.join("?"))).toEqual([
+      "? is distinct from ?",
+      "? is distinct from ?",
+      "? is distinct from ?",
+    ]);
+    expect(checks.map((c) => c.values)).toEqual([
+      [teaEntriesMock.title, null],
+      [teaEntriesMock.content, "C"],
+      [teaEntriesMock.pin, "1234"],
+    ]);
+  });
+
+  it("compares only the fields in the patch", async () => {
+    const chain = updateChain([{ id: "tea-1" }]);
+    mockUpdate.mockReturnValue(chain);
+    await updateTeaEntry("tea-1", "u1", { content: "C" });
+    const setArg = chain.set.mock.calls[0][0] as Record<string, any>;
+    const checks = setArg.updatedAt.values[0].or as Array<{ values: unknown[] }>;
+    expect(checks.map((c) => c.values)).toEqual([[teaEntriesMock.content, "C"]]);
   });
 });
 
