@@ -160,6 +160,43 @@ describe("updateTripBySlug", () => {
     expect(mockSelect).not.toHaveBeenCalled();
   });
 
+  // SHAN-757: updatedAt drives the "edited" badge, so re-sending the stored
+  // itinerary must keep it. The stamp is a CASE decided inside the UPDATE.
+  it("stamps updatedAt only when a patched field differs from the stored one", async () => {
+    const c = chain([{ ...baseRow, ownerId: null }]);
+    mockUpdate.mockReturnValue(c);
+
+    await updateTripBySlug("tokyo-2026", {
+      html: "<h1>Tokyo</h1>",
+      title: "Tokyo 2026",
+      sourceFilename: null,
+    });
+
+    const arg = (c.set as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(arg.updatedAt).not.toBeInstanceOf(Date);
+    expect(arg.updatedAt.fragments.join("?")).toBe("case when ? then now() else ? end");
+    const [changed] = arg.updatedAt.params;
+    expect(changed.or.map((p: { params: unknown[] }) => p.params[1])).toEqual([
+      "<h1>Tokyo</h1>",
+      "Tokyo 2026",
+      null,
+    ]);
+    expect(changed.or[0].fragments.join("?")).toBe("? is distinct from ?");
+    expect(arg).toMatchObject({ html: "<h1>Tokyo</h1>", title: "Tokyo 2026", sourceFilename: null });
+  });
+
+  it("compares only the fields the patch carries", async () => {
+    const c = chain([{ ...baseRow, ownerId: null }]);
+    mockUpdate.mockReturnValue(c);
+
+    await updateTripBySlug("tokyo-2026", { title: "Tokyo 2026 v2" });
+
+    const arg = (c.set as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(arg.updatedAt.params[0].or).toHaveLength(1);
+    expect(arg).not.toHaveProperty("html");
+    expect(arg).not.toHaveProperty("sourceFilename");
+  });
+
   it("returns null when the slug does not exist", async () => {
     mockUpdate.mockReturnValue(chain([]));
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/client";
 import { trips, users } from "@/db/schema";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
@@ -210,10 +210,27 @@ export async function updateTripBySlug(
   slug: string,
   patch: { html?: string; title?: string | null; sourceFilename?: string | null },
 ): Promise<TripFull | null> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
-  if (patch.html !== undefined) set.html = patch.html;
-  if (patch.title !== undefined) set.title = patch.title;
-  if (patch.sourceFilename !== undefined) set.sourceFilename = patch.sourceFilename;
+  // SHAN-757: updatedAt drives the trip's "edited" badge, so a PUT that
+  // re-sends the stored itinerary must keep it. Stamp now() only when a
+  // patched column differs from the stored one, decided inside the UPDATE as
+  // in blog's updatePostMeta (SHAN-756).
+  const changed: SQL[] = [];
+  const set: Record<string, unknown> = {};
+  if (patch.html !== undefined) {
+    set.html = patch.html;
+    changed.push(sql`${trips.html} is distinct from ${patch.html}`);
+  }
+  if (patch.title !== undefined) {
+    set.title = patch.title;
+    changed.push(sql`${trips.title} is distinct from ${patch.title}`);
+  }
+  if (patch.sourceFilename !== undefined) {
+    set.sourceFilename = patch.sourceFilename;
+    changed.push(sql`${trips.sourceFilename} is distinct from ${patch.sourceFilename}`);
+  }
+  set.updatedAt = changed.length
+    ? sql`case when ${or(...changed)} then now() else ${trips.updatedAt} end`
+    : new Date();
 
   const [row] = await db
     .update(trips)
