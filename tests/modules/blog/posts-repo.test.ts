@@ -335,6 +335,40 @@ describe("updatePostMeta", () => {
     updateChain([]);
     expect(await updatePostMeta("a", "someone-else", { tags: [] })).toBeNull();
   });
+
+  // SHAN-756: a PATCH that repeats the stored metadata must keep the old
+  // updatedAt (the sitemap lastmod and feed date_modified), so the stamp is a
+  // CASE over the patched fields rather than a bare timestamp.
+  it("stamps updatedAt only when a patched field differs from the stored one", async () => {
+    const { set } = updateChain([{ id: "p1" }]);
+    await updatePostMeta("a", "u1", { tags: ["x", "y"], coverImageUrl: null, status: "published" });
+    const arg = set.mock.calls[0][0] as Record<string, any>;
+    expect(arg.updatedAt).not.toBeInstanceOf(Date);
+    expect(arg.updatedAt.__sql).toBe("case when ? then now() else ? end");
+    const [changed, fallback] = arg.updatedAt.values;
+    expect(fallback).toEqual({ table: "blog_posts", column: "updatedAt" });
+    const checks = changed.or as Array<{ __sql: string; values: unknown[] }>;
+    expect(checks.map((c) => c.__sql)).toEqual([
+      "? is distinct from ?::jsonb",
+      "? is distinct from ?",
+      "? is distinct from ?",
+    ]);
+    expect(checks.map((c) => c.values)).toEqual([
+      [{ table: "blog_posts", column: "tags" }, '["x","y"]'],
+      [{ table: "blog_posts", column: "coverImageUrl" }, null],
+      [{ table: "blog_posts", column: "status" }, "published"],
+    ]);
+  });
+
+  it("skips fields left undefined", async () => {
+    const { set } = updateChain([{ id: "p1" }]);
+    await updatePostMeta("a", "u1", { status: "draft", tags: undefined });
+    const arg = set.mock.calls[0][0] as Record<string, any>;
+    expect(arg).not.toHaveProperty("tags");
+    expect(arg.updatedAt.values[0].or.map((c: { values: unknown[] }) => c.values)).toEqual([
+      [{ table: "blog_posts", column: "status" }, "draft"],
+    ]);
+  });
 });
 
 describe("softDeletePost", () => {

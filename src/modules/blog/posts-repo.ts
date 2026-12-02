@@ -5,7 +5,7 @@
 //   - the natural key is a slug, not a date, so every lookup takes a slug
 //   - nothing here filters by membership; published rows are world-readable
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, or, ilike, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, ilike, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db/client";
 import { blogPosts, blogVersions, users } from "@/db/schema";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
@@ -279,10 +279,24 @@ export async function updatePostMeta(
     coverImageUrl?: string | null;
   }
 ) {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
-  if (patch.tags !== undefined) set.tags = patch.tags;
-  if (patch.coverImageUrl !== undefined) set.coverImageUrl = patch.coverImageUrl;
+  // SHAN-756: updatedAt is the post's sitemap lastmod and its feed
+  // date_modified, so a PATCH that repeats the stored metadata must keep it.
+  // Stamp now() only when a patched column differs from the stored one,
+  // decided inside the UPDATE as in courses' updateCourse. tags is jsonb and
+  // drizzle expands a bare array param into a list, so it is compared as
+  // serialized jsonb.
+  const changed: SQL[] = [];
+  const set: Record<string, unknown> = {};
+  if (patch.tags !== undefined) {
+    set.tags = patch.tags;
+    changed.push(sql`${blogPosts.tags} is distinct from ${JSON.stringify(patch.tags)}::jsonb`);
+  }
+  if (patch.coverImageUrl !== undefined) {
+    set.coverImageUrl = patch.coverImageUrl;
+    changed.push(sql`${blogPosts.coverImageUrl} is distinct from ${patch.coverImageUrl}`);
+  }
   if (patch.status !== undefined) {
+    changed.push(sql`${blogPosts.status} is distinct from ${patch.status}`);
     set.status = patch.status;
     // Publishing should date the post from now, not from whenever the draft
     // was started, otherwise it lands mid-list already buried. Guarded in SQL
@@ -293,6 +307,9 @@ export async function updatePostMeta(
       set.publishedAt = sql`case when ${blogPosts.status} = 'draft' then now() else ${blogPosts.publishedAt} end`;
     }
   }
+  set.updatedAt = changed.length
+    ? sql`case when ${or(...changed)} then now() else ${blogPosts.updatedAt} end`
+    : new Date();
   const [row] = await db
     .update(blogPosts)
     .set(set)
