@@ -23,7 +23,7 @@ export type CourseDifficulty = (typeof COURSE_DIFFICULTIES)[number];
 export const COURSE_VISIBILITIES = ["public", "private"] as const;
 export type CourseVisibility = (typeof COURSE_VISIBILITIES)[number];
 
-import { and, asc, desc, eq, getTableColumns, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, or, sql, type SQL } from "drizzle-orm";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
 import { ownerEmail } from "@/modules/journal/access-repo";
 import { db } from "@/db/client";
@@ -136,9 +136,28 @@ export async function updateCourse(
     visibility: CourseVisibility;
   }>,
 ): Promise<CourseRow | null> {
+  // SHAN-755: the Edit dialog sends every field on Save, so a Save that
+  // changes nothing used to move updatedAt, which is the course's sitemap
+  // lastmod. Stamp now() only when a patched column differs from the stored
+  // one, decided inside the UPDATE (the SET reads the old row) as in
+  // tea-entries' updateTeaEntry. tags is jsonb and drizzle expands a bare
+  // array param into a list, so it is compared as serialized jsonb.
+  const changed: SQL[] = [];
+  for (const [key, value] of Object.entries(patch) as [keyof typeof patch, unknown][]) {
+    if (value === undefined) continue;
+    changed.push(
+      key === "tags"
+        ? sql`${courses.tags} is distinct from ${JSON.stringify(value)}::jsonb`
+        : sql`${courses[key]} is distinct from ${value}`,
+    );
+  }
+  const updatedAt = changed.length
+    ? sql`case when ${or(...changed)} then now() else ${courses.updatedAt} end`
+    : new Date();
+
   const [row] = await db
     .update(courses)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...patch, updatedAt })
     .where(and(eq(courses.id, id), eq(courses.userId, userId)))
     .returning();
   return (row as CourseRow) ?? null;

@@ -251,6 +251,41 @@ describe("updateCourse / deleteCourse ownership", () => {
     mockUpdate.mockReturnValue(uc.chain);
     await expect(updateCourse("c1", "intruder", { title: "x" })).resolves.toBeNull();
   });
+
+  // SHAN-755: a Save that changes nothing must keep the old updatedAt (the
+  // course's sitemap lastmod), so the stamp is a CASE over the patched fields.
+  it("stamps updatedAt only when a patched field differs from the stored one", async () => {
+    const uc = updateChain([{ id: "c1" }]);
+    mockUpdate.mockReturnValue(uc.chain);
+    await updateCourse("c1", "u1", { title: "T", durationMinutes: null, tags: ["a", "b"] });
+    const setArg = (uc.set.mock.calls[0] as unknown[])[0] as Record<string, any>;
+    expect(setArg).toMatchObject({ title: "T", durationMinutes: null, tags: ["a", "b"] });
+    expect(setArg.updatedAt).not.toBeInstanceOf(Date);
+    expect(setArg.updatedAt.strings.join("?")).toBe("case when ? then now() else ? end");
+    const [changed, fallback] = setArg.updatedAt.vals;
+    expect(fallback).toBe(courses.updatedAt);
+    expect(changed.op).toBe("or");
+    const checks = changed.args as Array<{ strings: TemplateStringsArray; vals: unknown[] }>;
+    expect(checks.map((c) => c.strings.join("?"))).toEqual([
+      "? is distinct from ?",
+      "? is distinct from ?",
+      "? is distinct from ?::jsonb",
+    ]);
+    expect(checks.map((c) => c.vals)).toEqual([
+      [courses.title, "T"],
+      [courses.durationMinutes, null],
+      [courses.tags, '["a","b"]'],
+    ]);
+  });
+
+  it("skips fields left undefined", async () => {
+    const uc = updateChain([{ id: "c1" }]);
+    mockUpdate.mockReturnValue(uc.chain);
+    await updateCourse("c1", "u1", { visibility: "private", description: undefined });
+    const setArg = (uc.set.mock.calls[0] as unknown[])[0] as Record<string, any>;
+    const checks = setArg.updatedAt.vals[0].args as Array<{ vals: unknown[] }>;
+    expect(checks.map((c) => c.vals)).toEqual([[courses.visibility, "private"]]);
+  });
   it("delete returns true when a row was removed", async () => {
     const dc = deleteChain([{ id: "c1" }]);
     mockDelete.mockReturnValue(dc.chain);
