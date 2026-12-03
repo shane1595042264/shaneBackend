@@ -97,6 +97,7 @@ vi.mock("@/modules/vocabulary/ai-enricher", () => ({
 
 import { knowledgeRoutes } from "@/modules/knowledge/routes";
 import { enrichWord } from "@/modules/vocabulary/ai-enricher";
+import { or } from "drizzle-orm";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -440,6 +441,40 @@ describe("PUT /api/knowledge/entries/:id — ownership (SHAN-222)", () => {
       body: JSON.stringify({ definition: "edited" }),
     });
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  // SHAN-758: the editor writes the whole form back on Save, so updatedAt
+  // (sitemap lastmod, /terms order) moves only when a written column differs
+  // from the stored one. The CASE is decided inside the UPDATE.
+  it("stamps updatedAt with a CASE over the written columns, not a Date", async () => {
+    selectReturning([{ createdBy: "user-1" }]);
+    const setFn = captureUpdate();
+    await app.request(`/api/knowledge/entries/${validId}`, {
+      method: "PUT",
+      headers: { ...jsonHeaders, "X-Test-User": "user-1" },
+      body: JSON.stringify({ definition: "edited", labels: ["a"] }),
+    });
+    const patch = setFn.mock.calls[0][0];
+    expect(patch.updatedAt).not.toBeInstanceOf(Date);
+    expect(patch.updatedAt.__sql).toBe("case when ? then now() else ? end");
+    const [predicates] = vi.mocked(or).mock.calls.slice(-1);
+    expect(predicates.map((p) => (p as { __sql: string }).__sql)).toEqual([
+      "? is distinct from ?",
+      "? is distinct from ?::jsonb",
+    ]);
+  });
+
+  it("compares the delta-applied locations, under the row lock", async () => {
+    selectReturning([{ createdBy: "user-1" }]);
+    const { setFn } = deltaTransaction(["Gym"]);
+    await app.request(`/api/knowledge/entries/${validId}`, {
+      method: "PUT",
+      headers: { ...jsonHeaders, "X-Test-User": "user-1" },
+      body: JSON.stringify({ addMemorizationLocations: ["gym"] }),
+    });
+    const patch = setFn.mock.calls[0][0];
+    expect(patch.updatedAt.__sql).toBe("case when ? then now() else ? end");
+    expect(vi.mocked(or).mock.calls.slice(-1)[0]).toHaveLength(2);
   });
 });
 

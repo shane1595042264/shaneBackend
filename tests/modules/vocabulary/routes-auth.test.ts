@@ -52,6 +52,12 @@ vi.mock("drizzle-orm", () => ({
   inArray: vi.fn((c: unknown, vs: unknown[]) => ({ inArray: { c, vs } })),
 }));
 
+// SHAN-758: the stamp's SQL is covered in edit-stamp.test.ts; here only that
+// the PUT hands it what it writes.
+vi.mock("@/modules/vocabulary/edit-stamp", () => ({
+  vocabEditStamp: vi.fn(() => ({ __stamp: true })),
+}));
+
 vi.mock("@/modules/vocabulary/ai-enricher", () => ({
   enrichWord: vi.fn().mockResolvedValue({
     definition: "ai-def",
@@ -95,6 +101,7 @@ vi.mock("@/modules/auth/middleware", () => ({
 
 import { vocabularyRoutes } from "@/modules/vocabulary/routes";
 import { enrichWord } from "@/modules/vocabulary/ai-enricher";
+import { vocabEditStamp } from "@/modules/vocabulary/edit-stamp";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1002,5 +1009,22 @@ describe("POST /api/vocabulary/words — overlapping creates (SHAN-753)", () => 
     });
     expect(res.status).toBe(200);
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /api/vocabulary/words/:id — a save that changes nothing (SHAN-758)", () => {
+
+  it("stamps updatedAt from the written columns, not with a Date", async () => {
+    selectRowsSeq([{ createdBy: "u-shane", word: "hello", language: "en" }]);
+    const setFn = vi.fn(() => ({ where: () => ({ returning: () => Promise.resolve([{ id: validId }]) }) }));
+    mockUpdate.mockImplementation(() => ({ set: setFn }));
+    const res = await app.request(`/api/vocabulary/words/${validId}`, {
+      method: "PUT",
+      headers: jwtHeaders(),
+      body: JSON.stringify({ definition: "a greeting" }),
+    });
+    expect(res.status).toBe(200);
+    expect(vocabEditStamp).toHaveBeenCalledWith({ definition: "a greeting" });
+    expect((setFn.mock.calls[0] as unknown[])[0]).toEqual({ definition: "a greeting", updatedAt: { __stamp: true } });
   });
 });

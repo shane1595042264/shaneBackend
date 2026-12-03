@@ -7,6 +7,7 @@ import { desc, eq, ne, and, or, ilike, sql, inArray } from "drizzle-orm";
 import { enrichWord } from "@/modules/vocabulary/ai-enricher";
 import { enrichPatch } from "@/modules/vocabulary/enrich-patch";
 import { withVocabKeyLock, type Tx } from "@/modules/vocabulary/key-lock";
+import { vocabEditStamp } from "@/modules/vocabulary/edit-stamp";
 import { classifyNote } from "./classifier";
 import { postToBilibili } from "./bilibili";
 import { ingestSingle, mergeSource, type CallerSource } from "./ingest";
@@ -590,7 +591,7 @@ knowledgeRoutes.put(
       removeMemorizationLocations,
       ...rest
     } = body;
-    const patch: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+    const patch: Record<string, unknown> = { ...rest };
     if (memorizationLocations !== undefined) {
       const locations = normalizeLocations(memorizationLocations);
       patch.memorizationLocations = locations;
@@ -613,13 +614,14 @@ knowledgeRoutes.put(
         addMemorizationLocations,
         removeMemorizationLocations
       );
+      const set = {
+        ...patch,
+        memorizationLocations: locations,
+        longTermMemorized: computeLongTermMemorized(locations),
+      };
       return tx
         .update(vocabWords)
-        .set({
-          ...patch,
-          memorizationLocations: locations,
-          longTermMemorized: computeLongTermMemorized(locations),
-        })
+        .set({ ...set, updatedAt: vocabEditStamp(set) })
         .where(eq(vocabWords.id, id))
         .returning();
     };
@@ -629,7 +631,11 @@ knowledgeRoutes.put(
         ? tx
           ? applyDelta(tx)
           : db.transaction(applyDelta)
-        : (tx ?? db).update(vocabWords).set(patch).where(eq(vocabWords.id, id)).returning();
+        : (tx ?? db)
+            .update(vocabWords)
+            .set({ ...patch, updatedAt: vocabEditStamp(patch) })
+            .where(eq(vocabWords.id, id))
+            .returning();
 
     let updated;
     if (keyMoves) {

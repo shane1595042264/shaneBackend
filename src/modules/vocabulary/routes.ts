@@ -7,6 +7,7 @@ import { desc, eq, ne, and, or, ilike, sql, inArray } from "drizzle-orm";
 import { enrichWord } from "./ai-enricher";
 import { enrichPatch } from "./enrich-patch";
 import { withVocabKeyLock, type Tx } from "./key-lock";
+import { vocabEditStamp } from "./edit-stamp";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { likeContains } from "@/modules/shared/like";
@@ -260,7 +261,7 @@ vocabularyRoutes.put(
     const write = (ex: typeof db | Tx) =>
       ex
         .update(vocabWords)
-        .set({ ...body, updatedAt: new Date() })
+        .set({ ...body, updatedAt: vocabEditStamp(body) })
         .where(eq(vocabWords.id, id))
         .returning();
 
