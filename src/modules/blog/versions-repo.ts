@@ -44,7 +44,12 @@ export async function appendDirectVersion(input: AppendInput) {
       .for("update");
 
     const [latest] = await tx
-      .select({ versionNum: blogVersions.versionNum, id: blogVersions.id })
+      .select({
+        versionNum: blogVersions.versionNum,
+        id: blogVersions.id,
+        title: blogVersions.title,
+        contentHash: blogVersions.contentHash,
+      })
       .from(blogVersions)
       .where(eq(blogVersions.postId, input.postId))
       .orderBy(desc(blogVersions.versionNum))
@@ -54,6 +59,17 @@ export async function appendDirectVersion(input: AppendInput) {
       throw new VersionConflictError(latest?.versionNum ?? 0);
     }
 
+    // SHAN-759: an edit (or a revert to the current revision) that repeats
+    // the stored title and body is not an edit. Answer with the current
+    // version and write nothing, so the history gains no empty entry and
+    // editCount and updatedAt (the sitemap lastmod and feed date_modified)
+    // stay put. After the If-Match check on purpose: a stale header is
+    // still a 409.
+    const contentHash = hashContent(input.content);
+    if (latest.title === input.title && latest.contentHash === contentHash) {
+      return latest;
+    }
+
     const [version] = await tx
       .insert(blogVersions)
       .values({
@@ -61,7 +77,7 @@ export async function appendDirectVersion(input: AppendInput) {
         versionNum: latest.versionNum + 1,
         title: input.title,
         content: input.content,
-        contentHash: hashContent(input.content),
+        contentHash,
         editorId: input.editorId,
         source: input.source ?? "direct",
         parentVersionId: latest.id,

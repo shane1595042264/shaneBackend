@@ -130,6 +130,48 @@ describe("appendDirectVersion", () => {
     ).rejects.toMatchObject({ currentVersionNum: 0 });
   });
 
+  // SHAN-759: a PATCH that repeats the stored title and body minted an
+  // identical revision and bumped editCount and updatedAt.
+  it("writes nothing when the title and body match the current version", async () => {
+    const { hashContent } = await import("@/modules/blog/posts-repo");
+    const latest = { id: "v3", versionNum: 3, title: "Same", contentHash: hashContent("same body") };
+    const { tx } = txWith([latest]);
+    const v = await appendDirectVersion({
+      postId: "p1",
+      editorId: "u1",
+      title: "Same",
+      content: "same body",
+      ifMatchVersionNum: 3,
+    });
+    expect(v).toMatchObject({ id: "v3", versionNum: 3 });
+    expect(tx.insert).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it("still appends when only the title changes", async () => {
+    const { hashContent } = await import("@/modules/blog/posts-repo");
+    const { valuesSpy } = txWith([
+      { id: "v3", versionNum: 3, title: "Old", contentHash: hashContent("same body") },
+    ]);
+    const v = await appendDirectVersion({
+      postId: "p1",
+      editorId: "u1",
+      title: "New",
+      content: "same body",
+      ifMatchVersionNum: 3,
+    });
+    expect(v.versionNum).toBe(4);
+    expect(valuesSpy).toHaveBeenCalled();
+  });
+
+  it("still answers 409 for a stale If-Match even when nothing changed", async () => {
+    const { hashContent } = await import("@/modules/blog/posts-repo");
+    txWith([{ id: "v5", versionNum: 5, title: "t", contentHash: hashContent("c") }]);
+    await expect(
+      appendDirectVersion({ postId: "p1", editorId: "u1", title: "t", content: "c", ifMatchVersionNum: 4 })
+    ).rejects.toMatchObject({ name: "VersionConflict", currentVersionNum: 5 });
+  });
+
   // SHAN-587: two saves carrying the same If-Match both read N, and the
   // second insert of N + 1 500'd on the version_num unique key.
   it("locks the post row before reading the latest version", async () => {
@@ -202,6 +244,15 @@ describe("revertToVersion", () => {
     expect(valuesSpy).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Old", content: "old body", source: "revert", versionNum: 4 })
     );
+  });
+
+  it("is a no-op when the target already matches the current version (SHAN-759)", async () => {
+    const { hashContent } = await import("@/modules/blog/posts-repo");
+    mockSelect.mockReturnValue(chain([{ id: "v3", versionNum: 3, title: "Cur", content: "cur body" }]));
+    const { tx } = txWith([{ id: "v3", versionNum: 3, title: "Cur", contentHash: hashContent("cur body") }]);
+    const v = await revertToVersion("p1", 3, "u1", 3);
+    expect(v.versionNum).toBe(3);
+    expect(tx.insert).not.toHaveBeenCalled();
   });
 
   it("throws when the target version is missing", async () => {
