@@ -4,24 +4,42 @@
 // transaction rather than on the pool.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockInsert, mockSelect, mockTransaction } = vi.hoisted(() => ({
+const { mockInsert, mockSelect, mockTransaction, mockUpdate, mockStamp } = vi.hoisted(() => ({
   mockInsert: vi.fn(),
   mockSelect: vi.fn(),
   mockTransaction: vi.fn(),
+  mockUpdate: vi.fn(),
+  mockStamp: vi.fn(() => "STAMP"),
 }));
 
 vi.mock("@/db/client", () => ({
-  db: { insert: mockInsert, select: mockSelect, transaction: mockTransaction },
+  db: { insert: mockInsert, select: mockSelect, transaction: mockTransaction, update: mockUpdate },
 }));
+vi.mock("@/modules/shared/edit-stamp", () => ({ stampIfAnyChanged: mockStamp }));
 vi.mock("@/db/schema", () => ({
   trainingPlans: { id: {}, userId: {}, slug: {} },
   trainingPlanDays: { id: {}, planId: {}, position: {} },
-  trainingPlanBlocks: { id: {}, dayId: {}, position: {} },
+  trainingPlanBlocks: {
+    id: {},
+    dayId: {},
+    position: {},
+    title: { col: "title" },
+    sets: { col: "sets" },
+    notes: { col: "notes" },
+    updatedAt: { col: "updatedAt" },
+  },
   trainingPlanSteps: { id: {}, blockId: {}, position: {} },
   trainingPlanCompletions: {},
 }));
 
-import { createDay, replaceSteps, slugTaken, withPlanCreateLock } from "@/modules/practice/plans-repo";
+import {
+  createDay,
+  replaceSteps,
+  replaceStepsIfChanged,
+  slugTaken,
+  updateBlock,
+  withPlanCreateLock,
+} from "@/modules/practice/plans-repo";
 
 function chain(rows: unknown[]) {
   const q: any = {
@@ -29,6 +47,8 @@ function chain(rows: unknown[]) {
     from: vi.fn(() => q),
     where: vi.fn(() => q),
     limit: vi.fn(() => Promise.resolve(rows)),
+    orderBy: vi.fn(() => Promise.resolve(rows)),
+    set: vi.fn(() => q),
     returning: vi.fn(() => Promise.resolve(rows)),
   };
   return q;
@@ -111,5 +131,61 @@ describe("repo writes take the executor they are given (SHAN-752)", () => {
     expect(steps).toEqual([{ id: "s1" }]);
     expect(tx.transaction).toHaveBeenCalledTimes(1);
     expect(mockTransaction).not.toHaveBeenCalled();
+  });
+});
+
+// SHAN-760: the block editor re-sends every field and the whole step list on
+// Save. A Save that changes nothing must keep the stamps and the step rows.
+describe("edits that change nothing (SHAN-760)", () => {
+  it("updateBlock stamps through stampIfAnyChanged over only the patched columns", async () => {
+    const q = chain([{ id: "block-1" }]);
+    mockUpdate.mockReturnValue(q);
+
+    await updateBlock("block-1", { title: "Warm-up", sets: 1, notes: undefined });
+
+    expect(mockStamp).toHaveBeenCalledWith(
+      [
+        [{ col: "title" }, "Warm-up"],
+        [{ col: "sets" }, 1],
+      ],
+      { col: "updatedAt" },
+    );
+    expect(q.set).toHaveBeenCalledWith(expect.objectContaining({ title: "Warm-up", updatedAt: "STAMP" }));
+  });
+
+  it("replaceStepsIfChanged leaves an identical list alone", async () => {
+    const stored = [
+      { id: "s1", blockId: "block-1", position: 1, text: "neck circles", reps: 10, durationSeconds: null },
+      { id: "s2", blockId: "block-1", position: 2, text: "hollow rocks", reps: null, durationSeconds: 30 },
+    ];
+    const tx = fakeTx();
+    tx.select.mockReturnValue(chain(stored));
+    mockTransaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    const out = await replaceStepsIfChanged("block-1", [
+      { text: "neck circles", reps: 10, durationSeconds: null },
+      { text: "hollow rocks", reps: null, durationSeconds: 30 },
+    ]);
+
+    expect(out).toEqual({ steps: stored, changed: false });
+    expect(tx.delete).not.toHaveBeenCalled();
+    expect(tx.transaction).not.toHaveBeenCalled();
+  });
+
+  it("replaceStepsIfChanged rewrites the list when any step differs", async () => {
+    const tx = fakeTx();
+    tx.select.mockReturnValue(
+      chain([{ id: "s1", blockId: "block-1", position: 1, text: "neck circles", reps: 10, durationSeconds: null }]),
+    );
+    const inner = { delete: vi.fn(() => chain([])), insert: vi.fn(() => chain([{ id: "s9" }])) };
+    tx.transaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(inner));
+    mockTransaction.mockImplementation(async (fn: (t: unknown) => unknown) => fn(tx));
+
+    const out = await replaceStepsIfChanged("block-1", [
+      { text: "neck circles", reps: 12, durationSeconds: null },
+    ]);
+
+    expect(out).toEqual({ steps: [{ id: "s9" }], changed: true });
+    expect(inner.delete).toHaveBeenCalledTimes(1);
   });
 });

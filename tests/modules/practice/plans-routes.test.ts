@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
   updateBlock: vi.fn(),
   deleteBlock: vi.fn(),
   replaceSteps: vi.fn(),
+  replaceStepsIfChanged: vi.fn(),
   upsertCompletion: vi.fn(),
   listCompletions: vi.fn(),
   deleteCompletion: vi.fn(),
@@ -105,7 +106,17 @@ const planRow = {
   updatedAt: new Date("2026-09-08T00:00:00Z"),
 };
 
-const dayRow = { id: DAY_ID, planId: PLAN_ID, position: 1, label: "Day 1", weekday: 1, notes: null };
+const STAMP = new Date("2026-12-01T10:00:00.000Z");
+const LATER = new Date("2026-12-03T10:00:00.000Z");
+const dayRow = {
+  id: DAY_ID,
+  planId: PLAN_ID,
+  position: 1,
+  label: "Day 1",
+  weekday: 1,
+  notes: null,
+  updatedAt: STAMP,
+};
 const blockRow = {
   id: BLOCK_ID,
   dayId: DAY_ID,
@@ -118,6 +129,7 @@ const blockRow = {
   sets: 1,
   restSeconds: 0,
   notes: null,
+  updatedAt: STAMP,
 };
 
 function auth(user = "u1") {
@@ -137,6 +149,7 @@ beforeEach(() => {
   m.nextDayPosition.mockResolvedValue(1);
   m.nextBlockPosition.mockResolvedValue(1);
   m.replaceSteps.mockResolvedValue([]);
+  m.replaceStepsIfChanged.mockResolvedValue({ steps: [], changed: true });
   m.withPlanCreateLock.mockImplementation(async (_userId: string, fn: (tx: unknown) => unknown) =>
     fn(TX),
   );
@@ -404,9 +417,12 @@ describe("days and blocks", () => {
   });
 
   it("PUT steps replaces the whole list", async () => {
-    m.replaceSteps.mockResolvedValue([
-      { id: "s1", blockId: BLOCK_ID, position: 1, text: "10 hip openers", reps: 10, durationSeconds: null },
-    ]);
+    m.replaceStepsIfChanged.mockResolvedValue({
+      steps: [
+        { id: "s1", blockId: BLOCK_ID, position: 1, text: "10 hip openers", reps: 10, durationSeconds: null },
+      ],
+      changed: true,
+    });
     const res = await app.request(
       `/api/practice/plans/${PLAN_ID}/days/${DAY_ID}/blocks/${BLOCK_ID}/steps`,
       {
@@ -417,9 +433,10 @@ describe("days and blocks", () => {
     );
     expect(res.status).toBe(200);
     expect((await res.json()).steps).toHaveLength(1);
-    expect(m.replaceSteps).toHaveBeenCalledWith(BLOCK_ID, [
+    expect(m.replaceStepsIfChanged).toHaveBeenCalledWith(BLOCK_ID, [
       { text: "10 hip openers", reps: 10, durationSeconds: null },
     ]);
+    expect(m.touchPlan).toHaveBeenCalledWith(PLAN_ID);
   });
 
   it("PUT steps accepts an empty list (clears the block)", async () => {
@@ -428,7 +445,49 @@ describe("days and blocks", () => {
       { method: "PUT", headers: auth(), body: JSON.stringify({ steps: [] }) },
     );
     expect(res.status).toBe(200);
-    expect(m.replaceSteps).toHaveBeenCalledWith(BLOCK_ID, []);
+    expect(m.replaceStepsIfChanged).toHaveBeenCalledWith(BLOCK_ID, []);
+  });
+
+  // SHAN-760: the block editor re-sends every field and the whole step list
+  // on Save, so an untouched Save must not move the plan up the list.
+  it("PUT steps with the stored list does not touch the plan", async () => {
+    m.replaceStepsIfChanged.mockResolvedValue({ steps: [], changed: false });
+    const res = await app.request(
+      `/api/practice/plans/${PLAN_ID}/days/${DAY_ID}/blocks/${BLOCK_ID}/steps`,
+      { method: "PUT", headers: auth(), body: JSON.stringify({ steps: [] }) },
+    );
+    expect(res.status).toBe(200);
+    expect(m.touchPlan).not.toHaveBeenCalled();
+  });
+
+  it("PATCH block touches the plan only when the block's stamp moved", async () => {
+    const url = `/api/practice/plans/${PLAN_ID}/days/${DAY_ID}/blocks/${BLOCK_ID}`;
+    const body = JSON.stringify({ title: "Warm-up", sets: 1 });
+
+    m.updateBlock.mockResolvedValue(blockRow);
+    let res = await app.request(url, { method: "PATCH", headers: auth(), body });
+    expect(res.status).toBe(200);
+    expect(m.touchPlan).not.toHaveBeenCalled();
+
+    m.updateBlock.mockResolvedValue({ ...blockRow, title: "Warm up", updatedAt: LATER });
+    res = await app.request(url, { method: "PATCH", headers: auth(), body });
+    expect(res.status).toBe(200);
+    expect(m.touchPlan).toHaveBeenCalledWith(PLAN_ID);
+  });
+
+  it("PATCH day touches the plan only when the day's stamp moved", async () => {
+    const url = `/api/practice/plans/${PLAN_ID}/days/${DAY_ID}`;
+    const body = JSON.stringify({ label: "Day 1" });
+
+    m.updateDay.mockResolvedValue({ ...dayRow, updatedAt: new Date(STAMP.getTime()) });
+    let res = await app.request(url, { method: "PATCH", headers: auth(), body });
+    expect(res.status).toBe(200);
+    expect(m.touchPlan).not.toHaveBeenCalled();
+
+    m.updateDay.mockResolvedValue({ ...dayRow, updatedAt: LATER });
+    res = await app.request(url, { method: "PATCH", headers: auth(), body });
+    expect(res.status).toBe(200);
+    expect(m.touchPlan).toHaveBeenCalledWith(PLAN_ID);
   });
 });
 

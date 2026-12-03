@@ -2,7 +2,7 @@
 // Training plans (SHAN-468, Phase 1 of SHAN-467): a goal-driven skeleton of
 // days > blocks > steps, plus the per-date completion tally. Every write is
 // scoped to an owner id by the caller; nothing here trusts a bare plan id.
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { db } from "@/db/client";
 import {
   trainingPlanBlocks,
@@ -11,6 +11,7 @@ import {
   trainingPlanSteps,
   trainingPlans,
 } from "@/db/schema";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
 
 export const PLAN_STATUSES = ["draft", "active", "archived"] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
@@ -59,6 +60,7 @@ export interface DayRow {
   label: string;
   weekday: number | null;
   notes: string | null;
+  updatedAt: Date;
 }
 
 export interface BlockRow {
@@ -73,6 +75,7 @@ export interface BlockRow {
   sets: number;
   restSeconds: number;
   notes: string | null;
+  updatedAt: Date;
 }
 
 export interface StepRow {
@@ -188,6 +191,25 @@ export async function getPlanBySlug(userId: string, slug: string): Promise<PlanR
   return (row as PlanRow) ?? null;
 }
 
+/**
+ * SHAN-760: the updatedAt for a plan, day or block PATCH. The block editor
+ * re-sends every field on Save, so stamping now() regardless moved an
+ * untouched plan to the top of the list as "Updated just now". This keeps the
+ * old stamp unless a patched column differs from the stored one, decided
+ * inside the UPDATE like stampIfChanged.
+ */
+function patchStamp(
+  table: object,
+  patch: Record<string, unknown>,
+  stampCol: AnyColumn,
+): SQL {
+  const cols = table as Record<string, AnyColumn>;
+  const changes = Object.entries(patch)
+    .filter(([, next]) => next !== undefined)
+    .map(([key, next]): [AnyColumn, unknown] => [cols[key], next]);
+  return stampIfAnyChanged(changes, stampCol);
+}
+
 export async function updatePlan(
   planId: string,
   patch: Partial<{
@@ -206,7 +228,7 @@ export async function updatePlan(
 ): Promise<PlanRow | null> {
   const [row] = await db
     .update(trainingPlans)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...patch, updatedAt: patchStamp(trainingPlans, patch, trainingPlans.updatedAt) })
     .where(eq(trainingPlans.id, planId))
     .returning();
   return (row as PlanRow) ?? null;
@@ -268,7 +290,7 @@ export async function updateDay(
 ): Promise<DayRow | null> {
   const [row] = await db
     .update(trainingPlanDays)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...patch, updatedAt: patchStamp(trainingPlanDays, patch, trainingPlanDays.updatedAt) })
     .where(eq(trainingPlanDays.id, dayId))
     .returning();
   return (row as DayRow) ?? null;
@@ -336,7 +358,7 @@ export async function updateBlock(
 ): Promise<BlockRow | null> {
   const [row] = await db
     .update(trainingPlanBlocks)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...patch, updatedAt: patchStamp(trainingPlanBlocks, patch, trainingPlanBlocks.updatedAt) })
     .where(eq(trainingPlanBlocks.id, blockId))
     .returning();
   return (row as BlockRow) ?? null;
@@ -371,6 +393,34 @@ export async function replaceSteps(
       .values(steps.map((s, i) => ({ ...s, blockId, position: i + 1 })))
       .returning();
     return rows as StepRow[];
+  });
+}
+
+/**
+ * The step PUT (SHAN-760). The block editor sends the whole list on every
+ * Save, so a list identical to the stored one leaves the rows (and their ids)
+ * alone and reports `changed: false`, and the route does not touch the plan.
+ */
+export async function replaceStepsIfChanged(
+  blockId: string,
+  steps: { text: string; reps: number | null; durationSeconds: number | null }[],
+): Promise<{ steps: StepRow[]; changed: boolean }> {
+  return db.transaction(async (tx) => {
+    const current = (await tx
+      .select()
+      .from(trainingPlanSteps)
+      .where(eq(trainingPlanSteps.blockId, blockId))
+      .orderBy(asc(trainingPlanSteps.position))) as StepRow[];
+    const same =
+      current.length === steps.length &&
+      current.every(
+        (row, i) =>
+          row.text === steps[i].text &&
+          row.reps === steps[i].reps &&
+          row.durationSeconds === steps[i].durationSeconds,
+      );
+    if (same) return { steps: current, changed: false };
+    return { steps: await replaceSteps(blockId, steps, tx), changed: true };
   });
 }
 

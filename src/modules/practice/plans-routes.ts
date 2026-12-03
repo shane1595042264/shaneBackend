@@ -33,6 +33,7 @@ import {
   nextBlockPosition,
   nextDayPosition,
   replaceSteps,
+  replaceStepsIfChanged,
   slugTaken,
   touchPlan,
   updateBlock,
@@ -288,6 +289,16 @@ planRoutes.delete(
   },
 );
 
+/**
+ * SHAN-760: updateDay/updateBlock keep the old updatedAt when the patch
+ * changes nothing, so a stamp that did not move means the plan should not be
+ * touched either. Both sides are read from the database, so they truncate to
+ * the same millisecond.
+ */
+function stampMoved(before: { updatedAt: Date }, after: { updatedAt: Date } | null): boolean {
+  return !!after && after.updatedAt.getTime() !== before.updatedAt.getTime();
+}
+
 // ----- Days -----
 
 planRoutes.post(
@@ -340,9 +351,10 @@ planRoutes.patch(
   async (c) => {
     const userId = c.get("userId") as string;
     const { planId, dayId } = c.req.valid("param");
-    if (!(await ownedDay(planId, dayId, userId))) return c.json({ error: "Not found" }, 404);
+    const before = await ownedDay(planId, dayId, userId);
+    if (!before) return c.json({ error: "Not found" }, 404);
     const day = await updateDay(dayId, c.req.valid("json"));
-    await touchPlan(planId);
+    if (stampMoved(before, day)) await touchPlan(planId);
     return c.json({ day });
   },
 );
@@ -435,10 +447,10 @@ planRoutes.patch(
   async (c) => {
     const userId = c.get("userId") as string;
     const { planId, dayId, blockId } = c.req.valid("param");
-    if (!(await ownedBlock(planId, dayId, blockId, userId)))
-      return c.json({ error: "Not found" }, 404);
+    const before = await ownedBlock(planId, dayId, blockId, userId);
+    if (!before) return c.json({ error: "Not found" }, 404);
     const block = await updateBlock(blockId, c.req.valid("json"));
-    await touchPlan(planId);
+    if (stampMoved(before, block)) await touchPlan(planId);
     return c.json({ block });
   },
 );
@@ -474,7 +486,7 @@ planRoutes.put(
     const { planId, dayId, blockId } = c.req.valid("param");
     if (!(await ownedBlock(planId, dayId, blockId, userId)))
       return c.json({ error: "Not found" }, 404);
-    const steps = await replaceSteps(
+    const { steps, changed } = await replaceStepsIfChanged(
       blockId,
       c.req.valid("json").steps.map((s) => ({
         text: s.text,
@@ -482,7 +494,7 @@ planRoutes.put(
         durationSeconds: s.durationSeconds ?? null,
       })),
     );
-    await touchPlan(planId);
+    if (changed) await touchPlan(planId);
     return c.json({ steps });
   },
 );

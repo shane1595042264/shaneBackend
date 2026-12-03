@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { stampIfChanged } from "@/modules/shared/edit-stamp";
-import { journalComments } from "@/db/schema";
+import { stampIfAnyChanged, stampIfChanged } from "@/modules/shared/edit-stamp";
+import { journalComments, trainingPlans } from "@/db/schema";
 
 const dialect = new PgDialect();
 
@@ -16,5 +16,29 @@ describe("stampIfChanged", () => {
       'case when "journal_comments"."content" is distinct from $1 then now() else "journal_comments"."edited_at" end',
     );
     expect(q.params).toEqual(["new text"]);
+  });
+});
+
+// SHAN-760: the multi-column form the training plan PATCHes use.
+describe("stampIfAnyChanged", () => {
+  it("stamps now() when any patched column is distinct from its new value", () => {
+    const q = dialect.sqlToQuery(
+      stampIfAnyChanged(
+        [
+          [trainingPlans.title, "Handstand"],
+          [trainingPlans.startDate, null],
+        ],
+        trainingPlans.updatedAt,
+      ),
+    );
+    expect(q.sql).toBe(
+      'case when "training_plans"."title" is distinct from $1 or "training_plans"."start_date" is distinct from $2 then now() else "training_plans"."updated_at" end',
+    );
+    expect(q.params).toEqual(["Handstand", null]);
+  });
+
+  it("keeps the old stamp for an empty patch", () => {
+    const q = dialect.sqlToQuery(stampIfAnyChanged([], trainingPlans.updatedAt));
+    expect(q.sql).toBe('"training_plans"."updated_at"');
   });
 });
