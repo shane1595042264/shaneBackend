@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockSelect, mockInsert, mockDelete, mockUpdate } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockDelete, mockUpdate, mockStamp } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
   mockDelete: vi.fn(),
   mockUpdate: vi.fn(),
+  mockStamp: vi.fn(() => "STAMP"),
 }));
+
+vi.mock("@/modules/shared/edit-stamp", () => ({ stampIfAnyChanged: mockStamp }));
 
 vi.mock("@/db/client", () => ({
   db: {
@@ -89,6 +92,7 @@ import {
   listMatches,
 } from "@/modules/scoreboard/repo";
 import { and, eq } from "drizzle-orm";
+import { scoreboardGames, scoreboardMatches } from "@/db/schema";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -137,9 +141,36 @@ describe("updateGame", () => {
     await updateGame("g1", "u1", { name: "Billiards" });
     const setArg = ch.set.mock.calls[0][0] as Record<string, unknown>;
     expect(setArg).toHaveProperty("name", "Billiards");
-    expect(setArg).toHaveProperty("updatedAt");
+    expect(setArg).toHaveProperty("updatedAt", "STAMP");
     expect(setArg).not.toHaveProperty("rules");
     expect(setArg).not.toHaveProperty("iconPath");
+  });
+
+  // SHAN-761: a PATCH that repeats the stored values keeps updatedAt, so the
+  // stamp is a CASE over exactly the patched columns, not new Date().
+  it("stamps updatedAt only when a patched column changes", async () => {
+    const ch = updateChain([GAME_ROW]);
+    mockUpdate.mockReturnValue(ch);
+    await updateGame("g1", "u1", {
+      name: "Pool",
+      description: null,
+      icon: { path: "M1 1", viewBox: "0 0 512 512", slug: "delapouite/8-ball" },
+    });
+    const [changes, stampCol] = mockStamp.mock.calls[0] as unknown as [[unknown, unknown][], unknown];
+    expect(stampCol).toBe(scoreboardGames.updatedAt);
+    // The schema mock's columns are all `{}`, so compare by identity.
+    const cols = [
+      scoreboardGames.name,
+      scoreboardGames.description,
+      scoreboardGames.iconPath,
+      scoreboardGames.iconViewBox,
+      scoreboardGames.iconSlug,
+    ];
+    expect(changes).toHaveLength(cols.length);
+    changes.forEach(([col], i) => expect(col).toBe(cols[i]));
+    expect(changes.map(([, next]) => next)).toEqual([
+      "Pool", null, "M1 1", "0 0 512 512", "delapouite/8-ball",
+    ]);
   });
 
   it("expands an icon patch into the three icon columns", async () => {
@@ -303,8 +334,12 @@ describe("updateMatch", () => {
     const out = await updateMatch("m1", "u1", { location: "Legacy West" });
     expect(out?.location).toBe("Legacy West");
     const setArg = ch.set.mock.calls[0][0] as Record<string, unknown>;
-    expect(setArg).toMatchObject({ location: "Legacy West" });
-    expect(setArg).toHaveProperty("updatedAt");
+    expect(setArg).toMatchObject({ location: "Legacy West", updatedAt: "STAMP" });
+    const [changes, stampCol] = mockStamp.mock.calls[0] as unknown as [[unknown, unknown][], unknown];
+    expect(stampCol).toBe(scoreboardMatches.updatedAt);
+    expect(changes).toHaveLength(1);
+    expect(changes[0][0]).toBe(scoreboardMatches.location);
+    expect(changes[0][1]).toBe("Legacy West");
     expect((eq as ReturnType<typeof vi.fn>).mock.calls.some(
       (call) => call[1] === "u1",
     )).toBe(true);

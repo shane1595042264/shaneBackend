@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql, type AnyColumn } from "drizzle-orm";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
 import { db } from "@/db/client";
 import {
@@ -7,6 +7,7 @@ import {
   scoreboardMatches,
   scoreboardPlayers,
 } from "@/db/schema";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
 
 // Palette tokens shared with the frontend (components/scoreboard/palette.ts).
 // Auto-assignment cycles this list by row count so consecutive games and
@@ -129,7 +130,7 @@ export async function updateGame(
     icon?: { path: string; viewBox: string; slug: string };
   },
 ): Promise<ScoreboardGameRow | null> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
+  const set: Record<string, unknown> = {};
   if (patch.name !== undefined) set.name = patch.name;
   if (patch.description !== undefined) set.description = patch.description;
   if (patch.rules !== undefined) set.rules = patch.rules;
@@ -139,6 +140,15 @@ export async function updateGame(
     set.iconViewBox = patch.icon.viewBox;
     set.iconSlug = patch.icon.slug;
   }
+  // SHAN-761: a PATCH that repeats the stored values (an agent re-sending the
+  // whole game, or the same icon) keeps updatedAt; only a change moves it.
+  set.updatedAt = stampIfAnyChanged(
+    Object.entries(set).map(([key, next]): [AnyColumn, unknown] => [
+      scoreboardGames[key as keyof typeof scoreboardGames] as AnyColumn,
+      next,
+    ]),
+    scoreboardGames.updatedAt,
+  );
   const [row] = await db
     .update(scoreboardGames)
     .set(set)
@@ -294,8 +304,13 @@ export async function updateMatch(
   userId: string,
   patch: { location?: string | null },
 ): Promise<ScoreboardMatchRow | null> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
+  const set: Record<string, unknown> = {};
   if (patch.location !== undefined) set.location = patch.location;
+  // SHAN-761: re-sending the stored location keeps updatedAt.
+  set.updatedAt = stampIfAnyChanged(
+    patch.location !== undefined ? [[scoreboardMatches.location, patch.location]] : [],
+    scoreboardMatches.updatedAt,
+  );
   const [row] = await db
     .update(scoreboardMatches)
     .set(set)
