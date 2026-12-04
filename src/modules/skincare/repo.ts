@@ -1,6 +1,7 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/db/client";
 import { skincareProducts } from "@/db/schema";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
 
 export type TimeOfDay = "morning" | "night";
 
@@ -106,12 +107,22 @@ export async function updateSkincareProduct(
     timeOfDay?: TimeOfDay;
   },
 ): Promise<SkincareProductRow | null> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
+  const set: Record<string, unknown> = {};
   if (patch.name !== undefined) set.name = patch.name;
   if (patch.brand !== undefined) set.brand = patch.brand;
   if (patch.imageUrl !== undefined) set.imageUrl = patch.imageUrl;
+  if (patch.timeOfDay !== undefined) set.timeOfDay = patch.timeOfDay;
+  // SHAN-763: an edit that repeats the stored values (saving the form
+  // unchanged, or an agent re-sending the product) keeps updatedAt. position
+  // only moves when timeOfDay does, so the patched columns decide it.
+  set.updatedAt = stampIfAnyChanged(
+    Object.entries(set).map(([key, next]): [AnyColumn, unknown] => [
+      skincareProducts[key as keyof typeof skincareProducts] as AnyColumn,
+      next,
+    ]),
+    skincareProducts.updatedAt,
+  );
   if (patch.timeOfDay !== undefined) {
-    set.timeOfDay = patch.timeOfDay;
     set.position = sql`case
       when ${skincareProducts.timeOfDay} = ${patch.timeOfDay} then ${skincareProducts.position}
       else (
@@ -175,7 +186,7 @@ export async function reorderSkincareProducts(
   return db.transaction(async (tx) => {
     await lockRoutine(tx, userId, timeOfDay);
     const current = await tx
-      .select({ id: skincareProducts.id })
+      .select({ id: skincareProducts.id, position: skincareProducts.position })
       .from(skincareProducts)
       .where(
         and(
@@ -191,8 +202,12 @@ export async function reorderSkincareProducts(
     ) {
       throw new SkincareReorderMismatchError();
     }
+    // SHAN-763: only rows whose position moves are written, so dragging one
+    // step does not stamp every product in the routine as updated.
+    const positions = new Map(current.map((r) => [r.id, r.position]));
     const now = new Date();
     for (let i = 0; i < orderedIds.length; i++) {
+      if (positions.get(orderedIds[i]) === i) continue;
       await tx
         .update(skincareProducts)
         .set({ position: i, updatedAt: now })

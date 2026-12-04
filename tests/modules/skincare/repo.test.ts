@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockSelect, mockInsert, mockDelete, mockUpdate, mockTransaction, mockExecute } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockDelete, mockUpdate, mockTransaction, mockExecute, mockStamp } = vi.hoisted(() => ({
+  mockStamp: vi.fn(() => ({ kind: "stamp" })),
   mockExecute: vi.fn(),
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
@@ -8,6 +9,8 @@ const { mockSelect, mockInsert, mockDelete, mockUpdate, mockTransaction, mockExe
   mockUpdate: vi.fn(),
   mockTransaction: vi.fn(),
 }));
+
+vi.mock("@/modules/shared/edit-stamp", () => ({ stampIfAnyChanged: mockStamp }));
 
 vi.mock("@/db/client", () => ({
   db: {
@@ -208,6 +211,24 @@ describe("updateSkincareProduct", () => {
     expect(position.values[2]).toBe(skincareProducts.position);
   });
 
+  // SHAN-763: updatedAt is decided in the UPDATE from the patched columns,
+  // so saving the stored values unchanged keeps it.
+  it("stamps updatedAt only when a patched column changes", async () => {
+    const ch = updateChain([{ id: "p1", userId: "u1", timeOfDay: "morning" }]);
+    mockUpdate.mockReturnValue(ch);
+    await updateSkincareProduct("p1", "u1", { name: "Same", brand: null, timeOfDay: "morning" });
+    const setArg = ch.set.mock.calls[0][0] as Record<string, unknown>;
+    expect(setArg.updatedAt).toEqual({ kind: "stamp" });
+    expect(mockStamp).toHaveBeenCalledWith(
+      [
+        [skincareProducts.name, "Same"],
+        [skincareProducts.brand, null],
+        [skincareProducts.timeOfDay, "morning"],
+      ],
+      skincareProducts.updatedAt,
+    );
+  });
+
   it("returns null when no row matched (missing or not owner)", async () => {
     const ch = updateChain([]);
     mockUpdate.mockReturnValue(ch);
@@ -252,6 +273,32 @@ describe("reorderSkincareProducts", () => {
     );
     expect(u1.set).toHaveBeenCalledWith(expect.objectContaining({ position: 0 }));
     expect(u2.set).toHaveBeenCalledWith(expect.objectContaining({ position: 1 }));
+  });
+
+  // SHAN-763: a product already at its index is not written, so its
+  // updatedAt does not move.
+  it("writes only the products whose position changes", async () => {
+    mockSelect.mockReturnValue(
+      chain([
+        { id: "a", position: 0 },
+        { id: "b", position: 1 },
+        { id: "c", position: 2 },
+      ]),
+    );
+    const u1 = updateWhere();
+    const u2 = updateWhere();
+    mockUpdate.mockReturnValueOnce(u1).mockReturnValueOnce(u2);
+    const moved = await reorderSkincareProducts("u1", "morning", ["a", "c", "b"]);
+    expect(moved).toBe(3);
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+    expect(u1.set).toHaveBeenCalledWith(expect.objectContaining({ position: 1 }));
+    expect(u2.set).toHaveBeenCalledWith(expect.objectContaining({ position: 2 }));
+  });
+
+  it("writes nothing when the order is unchanged", async () => {
+    mockSelect.mockReturnValue(chain([{ id: "a", position: 0 }, { id: "b", position: 1 }]));
+    expect(await reorderSkincareProducts("u1", "morning", ["a", "b"])).toBe(2);
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it("throws before any write when an id is stale or foreign (SHAN-580)", async () => {
