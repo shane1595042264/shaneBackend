@@ -19,13 +19,19 @@ export function stampIfChanged(contentCol: AnyColumn, next: string, stampCol: An
 /**
  * SHAN-760: stampIfChanged for a patch of several columns. `now()` when any
  * patched column is distinct from its stored value, otherwise the old stamp.
- * An empty list changes nothing, so it keeps the old stamp too.
+ * An empty list changes nothing, so it keeps the old stamp too. `stamp` is
+ * the value written on a change: `now()` by default, or e.g. the editor's id
+ * for an `updatedBy` column (SHAN-762).
  */
-export function stampIfAnyChanged(changes: [AnyColumn, unknown][], stampCol: AnyColumn): SQL {
+export function stampIfAnyChanged(
+  changes: [AnyColumn, unknown][],
+  stampCol: AnyColumn,
+  stamp: SQL = sql`now()`,
+): SQL {
   if (changes.length === 0) return sql`${stampCol}`;
   const changed = sql.join(
     changes.map(([col, next]) => sql`${col} is distinct from ${next}`),
     sql` or `,
   );
-  return sql`case when ${changed} then now() else ${stampCol} end`;
+  return sql`case when ${changed} then ${stamp} else ${stampCol} end`;
 }

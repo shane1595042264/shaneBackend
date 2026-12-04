@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { stampIfAnyChanged, stampIfChanged } from "@/modules/shared/edit-stamp";
-import { journalComments, trainingPlans } from "@/db/schema";
+import { journalComments, practiceSettings, trainingPlans } from "@/db/schema";
 
 const dialect = new PgDialect();
 
@@ -40,5 +41,20 @@ describe("stampIfAnyChanged", () => {
   it("keeps the old stamp for an empty patch", () => {
     const q = dialect.sqlToQuery(stampIfAnyChanged([], trainingPlans.updatedAt));
     expect(q.sql).toBe('"training_plans"."updated_at"');
+  });
+
+  // SHAN-762: practice settings stamp updatedBy with the editor's id.
+  it("writes the given stamp instead of now() when one is passed", () => {
+    const q = dialect.sqlToQuery(
+      stampIfAnyChanged(
+        [[practiceSettings.setsPerStrike, 5]],
+        practiceSettings.updatedBy,
+        sql`${"u1"}::uuid`,
+      ),
+    );
+    expect(q.sql).toBe(
+      'case when "practice_settings"."sets_per_strike" is distinct from $1 then $2::uuid else "practice_settings"."updated_by" end',
+    );
+    expect(q.params).toEqual([5, "u1"]);
   });
 });

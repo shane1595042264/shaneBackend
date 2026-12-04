@@ -1,6 +1,7 @@
-import { eq } from "drizzle-orm";
+import { eq, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/db/client";
 import { practiceSettings } from "@/db/schema";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
 
 export interface PracticeSettings {
   setsPerStrike: number;
@@ -59,20 +60,34 @@ export interface SettingsPatch {
   vocabLevelToMemorize?: number;
 }
 
+const SETTINGS_KEYS = [
+  "setsPerStrike",
+  "strikesPerLoadedLocation",
+  "locationsToSolidify",
+  "vocabIntervalL1Days",
+  "vocabIntervalL2Days",
+  "vocabLapseIntervalDays",
+  "vocabLevelToMemorize",
+] as const satisfies readonly (keyof SettingsPatch)[];
+
 export async function updateSettings(
   updatedBy: string,
   patch: SettingsPatch,
 ): Promise<PracticeSettings> {
-  const set: Record<string, unknown> = { updatedAt: new Date(), updatedBy };
-  if (patch.setsPerStrike !== undefined) set.setsPerStrike = patch.setsPerStrike;
-  if (patch.strikesPerLoadedLocation !== undefined)
-    set.strikesPerLoadedLocation = patch.strikesPerLoadedLocation;
-  if (patch.locationsToSolidify !== undefined) set.locationsToSolidify = patch.locationsToSolidify;
-  if (patch.vocabIntervalL1Days !== undefined) set.vocabIntervalL1Days = patch.vocabIntervalL1Days;
-  if (patch.vocabIntervalL2Days !== undefined) set.vocabIntervalL2Days = patch.vocabIntervalL2Days;
-  if (patch.vocabLapseIntervalDays !== undefined)
-    set.vocabLapseIntervalDays = patch.vocabLapseIntervalDays;
-  if (patch.vocabLevelToMemorize !== undefined) set.vocabLevelToMemorize = patch.vocabLevelToMemorize;
+  // SHAN-762: /settings/practice saves every field, so a Save that changes
+  // nothing must keep "Last updated ... by ...". Both stamps move only when a
+  // patched column differs from the stored one, decided inside the UPDATE.
+  const set: Record<string, unknown> = {};
+  const changes: [AnyColumn, unknown][] = [];
+  for (const key of SETTINGS_KEYS) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    set[key] = value;
+    changes.push([practiceSettings[key], value]);
+  }
+  if (changes.length === 0) return getSettings();
+  set.updatedAt = stampIfAnyChanged(changes, practiceSettings.updatedAt);
+  set.updatedBy = stampIfAnyChanged(changes, practiceSettings.updatedBy, sql`${updatedBy}::uuid`);
 
   const [row] = await db
     .update(practiceSettings)
