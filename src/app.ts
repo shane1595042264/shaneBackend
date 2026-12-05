@@ -27,6 +27,7 @@ import { blogRoutes } from "@/modules/blog/routes";
 import { blogReadingRoutes } from "@/modules/blog/reading-routes";
 import { aiRoutes } from "@/modules/ai/routes";
 import { readerNotesRoutes } from "@/modules/reader-notes/routes";
+import { artDeskRoutes } from "@/modules/art-desk/routes";
 import { createMcpRoutes } from "@/modules/mcp/routes";
 import { isoDate } from "@/modules/shared/validators";
 import { notFoundHandler, errorHandler } from "@/modules/shared/http-errors";
@@ -134,6 +135,7 @@ app.route("/api/blog", blogRoutes);
 app.route("/api/blog/reading", blogReadingRoutes);
 app.route("/api/ai", aiRoutes);
 app.route("/api/reader-notes", readerNotesRoutes);
+app.route("/api/art-desk", artDeskRoutes);
 // SHAN-704: MCP server. Its tools replay requests against this same app
 // in-process, with the caller's own Authorization header.
 app.route("/api/mcp", createMcpRoutes((req) => app.fetch(req)));
