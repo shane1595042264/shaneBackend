@@ -1,8 +1,9 @@
 // Margin notes + collaborative sections (SHAN-283).
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tripGroupNotes, tripGroupSections, users } from "@/db/schema";
-import { applyItemDelta, MAX_SECTION_ITEMS, type SectionItemDelta } from "./section-items";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
+import { applyItemDelta, MAX_SECTION_ITEMS, sameItems, type SectionItemDelta } from "./section-items";
 
 // ---------------------------------------------------------------------------
 // Notes
@@ -149,9 +150,17 @@ export async function updateSection(
   id: string,
   patch: { title?: string; items?: SectionItem[] },
 ): Promise<TripGroupSection | null> {
+  // SHAN-764: a title or items list that repeats the stored one keeps
+  // updatedAt. jsonb equality ignores key order, and it is decided inside the
+  // UPDATE, so there is no read-then-write window.
+  const changes: [AnyColumn, unknown][] = [];
+  if (patch.title !== undefined) changes.push([tripGroupSections.title, patch.title]);
+  if (patch.items !== undefined) {
+    changes.push([tripGroupSections.items, sql`${JSON.stringify(patch.items)}::jsonb`]);
+  }
   const [row] = await db
     .update(tripGroupSections)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({ ...patch, updatedAt: stampIfAnyChanged(changes, tripGroupSections.updatedAt) })
     .where(eq(tripGroupSections.id, id))
     .returning(sectionColumns);
   return row ? toSection(row) : null;
@@ -170,16 +179,20 @@ export async function applySectionItemDelta(
 ): Promise<TripGroupSection | "too_many" | null> {
   return db.transaction(async (tx) => {
     const [current] = await tx
-      .select({ items: tripGroupSections.items })
+      .select({ title: tripGroupSections.title, items: tripGroupSections.items })
       .from(tripGroupSections)
       .where(eq(tripGroupSections.id, id))
       .for("update");
     if (!current) return null;
-    const items = applyItemDelta((current.items as SectionItem[]) ?? [], delta);
+    const stored = (current.items as SectionItem[]) ?? [];
+    const items = applyItemDelta(stored, delta);
     if (items.length > MAX_SECTION_ITEMS) return "too_many";
+    // SHAN-764: ticking an item a teammate already ticked, or removing one
+    // already removed, merges to the list as stored; that is not an edit.
+    const changed = !sameItems(items, stored) || (title !== undefined && title !== current.title);
     const [row] = await tx
       .update(tripGroupSections)
-      .set({ items, ...(title !== undefined ? { title } : {}), updatedAt: new Date() })
+      .set({ items, ...(title !== undefined ? { title } : {}), ...(changed ? { updatedAt: new Date() } : {}) })
       .where(eq(tripGroupSections.id, id))
       .returning(sectionColumns);
     return row ? toSection(row) : null;

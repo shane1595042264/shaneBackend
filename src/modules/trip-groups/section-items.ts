@@ -32,6 +32,21 @@ export function attributeItems(
 }
 
 /**
+ * SHAN-764: whether two item lists say the same thing, compared field by field
+ * in order. Items read back from jsonb carry its key order (and older rows may
+ * lack addedBy), so comparing serialized lists would call every write a change.
+ */
+export function sameItems(a: SectionItem[], b: SectionItem[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i];
+      return x.id === y.id && x.text === y.text && x.done === y.done && (x.addedBy ?? null) === (y.addedBy ?? null);
+    })
+  );
+}
+
+/**
  * Apply a delta to the items a section holds right now. Removals win over a
  * done toggle on the same id; a toggle or removal of an id that is already gone
  * (another member removed it) is a no-op; an added id that already exists is
