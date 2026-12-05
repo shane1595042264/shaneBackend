@@ -240,6 +240,19 @@ describe("createOrRefreshRequest", () => {
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it("dates a re-request from the new ask, not the first one (SHAN-765)", async () => {
+    mockSelect.mockReturnValueOnce(chain([{ id: "r1", status: "rejected" }]));
+    const upd = chain([{ id: "r1", status: "pending" }]);
+    mockUpdate.mockReturnValue(upd);
+    const before = Date.now();
+    await createOrRefreshRequest(USER, "second try");
+    const set = (upd.set as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(set.createdAt).toBeInstanceOf(Date);
+    expect(set.createdAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(set.updatedAt).toBe(set.createdAt);
+    expect(set).toMatchObject({ status: "pending", message: "second try", decidedBy: null, decidedAt: null });
+  });
+
   it("inserts a fresh request for a first-time asker", async () => {
     mockSelect.mockReturnValueOnce(chain([]));
     mockInsert.mockReturnValue(insertChain([{ id: "r9", status: "pending" }]));

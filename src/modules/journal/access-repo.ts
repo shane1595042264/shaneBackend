@@ -214,6 +214,10 @@ export async function createOrRefreshRequest(userId: string, message: string | n
 
   if (existing.status === "pending") return { request: existing, created: false };
 
+  // SHAN-765: the row now stands for the new ask, so createdAt moves too. Kept,
+  // the owner's Pending list read a request made today as "asked 3 months ago"
+  // and sorted it ahead of genuinely older ones.
+  const now = new Date();
   const [row] = await db
     .update(journalAccessRequests)
     .set({
@@ -221,7 +225,8 @@ export async function createOrRefreshRequest(userId: string, message: string | n
       message,
       decidedBy: null,
       decidedAt: null,
-      updatedAt: new Date(),
+      createdAt: now,
+      updatedAt: now,
     })
     .where(eq(journalAccessRequests.id, existing.id))
     .returning();
