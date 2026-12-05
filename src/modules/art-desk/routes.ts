@@ -14,7 +14,10 @@ import { Hono } from "hono";
  * unauthenticated API allows 60 requests an hour per IP, so this answers with GITHUB_TOKEN instead:
  * one GraphQL query, cached in memory for HEADS_TTL_MS, so GitHub sees at most one request per TTL
  * however many tabs poll. When GitHub fails, the last good answer is served marked `stale`; with no
- * answer yet, 502. Fully public: it only says what the public repo already does.
+ * answer yet, 502. A failure counts against the TTL too: for HEADS_TTL_MS after one, requests are
+ * answered from memory without asking GitHub again, so an outage does not turn every poll into a
+ * GitHub call that hangs until the timeout. Fully public: it only says what the public repo already
+ * does.
  */
 export const ART_DESK_REPO = { owner: "shane1595042264", name: "mayorly-assets" } as const;
 export const HEADS_TTL_MS = 10_000;
@@ -34,11 +37,14 @@ export interface Heads {
 
 let cache: { at: number; body: Heads } | null = null;
 let inflight: Promise<Heads> | null = null;
+/** When the last attempt failed; null once GitHub answers again. */
+let failedAt: number | null = null;
 
 /** Tests only: forget the cached answer. */
 export function __resetArtDeskCache() {
   cache = null;
   inflight = null;
+  failedAt = null;
 }
 
 const QUERY = `query($owner: String!, $name: String!) {
@@ -85,19 +91,33 @@ async function fetchHeads(): Promise<Heads> {
 export const artDeskRoutes = new Hono();
 
 artDeskRoutes.get("/heads", async (c) => {
+  const failed = () => {
+    if (!cache) return c.json({ error: "Could not reach GitHub" }, 502);
+    c.header("Cache-Control", "no-store");
+    return c.json({ ...cache.body, stale: true });
+  };
   if (!cache || Date.now() - cache.at > HEADS_TTL_MS) {
+    // Just failed: wait out the TTL before asking GitHub again.
+    if (failedAt !== null && Date.now() - failedAt <= HEADS_TTL_MS) return failed();
     // One request to GitHub at a time, whoever is asking.
-    inflight ??= fetchHeads().finally(() => {
-      inflight = null;
-    });
+    inflight ??= fetchHeads()
+      .then((body) => {
+        failedAt = null;
+        return body;
+      })
+      .catch((e) => {
+        failedAt = Date.now();
+        throw e;
+      })
+      .finally(() => {
+        inflight = null;
+      });
     try {
       const body = await inflight;
       cache = { at: Date.now(), body };
     } catch (e) {
       console.error("art-desk heads:", e instanceof Error ? e.message : e);
-      if (!cache) return c.json({ error: "Could not reach GitHub" }, 502);
-      c.header("Cache-Control", "no-store");
-      return c.json({ ...cache.body, stale: true });
+      return failed();
     }
   }
   c.header("Cache-Control", "public, max-age=5");

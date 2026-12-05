@@ -58,6 +58,7 @@ describe("GET /api/art-desk/heads", () => {
     expect(first.status).toBe(502);
     expect((await first.json()).error).toBe("Could not reach GitHub");
 
+    vi.setSystemTime(Date.now() + HEADS_TTL_MS + 1);
     fetchMock.mockResolvedValueOnce(graphql(commit("aaa", "x"), null));
     expect((await (await artDeskRoutes.request("/heads")).json()).main.sha).toBe("aaa");
     vi.setSystemTime(Date.now() + HEADS_TTL_MS + 1);
@@ -67,6 +68,38 @@ describe("GET /api/art-desk/heads", () => {
     const body = await stale.json();
     expect(body.stale).toBe(true);
     expect(body.main.sha).toBe("aaa");
+  });
+
+  it("asks GitHub once per TTL while it is failing, serving stale in between", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    fetchMock.mockResolvedValueOnce(graphql(commit("aaa", "x"), null));
+    await artDeskRoutes.request("/heads");
+    vi.setSystemTime(Date.now() + HEADS_TTL_MS + 1);
+    fetchMock.mockRejectedValue(new Error("socket hang up"));
+    for (let i = 0; i < 3; i++) {
+      const res = await artDeskRoutes.request("/heads");
+      expect(res.status).toBe(200);
+      expect((await res.json()).stale).toBe(true);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(Date.now() + HEADS_TTL_MS + 1);
+    fetchMock.mockResolvedValueOnce(graphql(commit("ccc", "y"), null));
+    const fresh = await (await artDeskRoutes.request("/heads")).json();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fresh.main.sha).toBe("ccc");
+    expect(fresh.stale).toBeUndefined();
+  });
+
+  it("answers 502 from memory after a cold failure instead of asking again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    fetchMock.mockRejectedValue(new Error("socket hang up"));
+    expect((await artDeskRoutes.request("/heads")).status).toBe(502);
+    expect((await artDeskRoutes.request("/heads")).status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + HEADS_TTL_MS + 1);
+    await artDeskRoutes.request("/heads");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("never leaks the token when GitHub refuses it", async () => {
