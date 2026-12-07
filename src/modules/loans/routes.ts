@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type AnyColumn } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { db } from "@/db/client";
 import { loanEntries } from "@/db/schema";
 import { requireAuth, requireBrowserSession } from "@/modules/auth/middleware";
 import { uuidId } from "@/modules/shared/validators";
+import { stampIfAnyChanged } from "@/modules/shared/edit-stamp";
 import { encodeKeysetCursor, keysetBefore, keysetCursorParam, parseKeysetCursor } from "@/modules/shared/keyset";
 
 type AuthEnv = { Variables: { userId: string } };
@@ -206,14 +207,26 @@ loansRoutes.patch(
       }
 
       const now = new Date();
-      const patch: PgUpdateSetSource<typeof loanEntries> = { updatedAt: now };
+      const patch: PgUpdateSetSource<typeof loanEntries> = {};
       if (body.borrowerName !== undefined) patch.borrowerName = body.borrowerName;
       if (body.amount !== undefined) patch.amount = body.amount;
       if (body.currency !== undefined) patch.currency = body.currency;
       if (body.description !== undefined) patch.description = body.description;
       if (body.direction !== undefined) patch.direction = body.direction;
+      if (body.status !== undefined) patch.status = body.status;
+      // SHAN-769: a patch that repeats the stored values (saving the edit form
+      // unchanged, or "mark repaid" on a loan another tab already marked)
+      // keeps updatedAt. repaidAt only moves when status does, so the patched
+      // columns decide it. The stamp is the same instant repaidAt gets.
+      patch.updatedAt = stampIfAnyChanged(
+        Object.entries(patch).map(([key, next]): [AnyColumn, unknown] => [
+          loanEntries[key as keyof typeof loanEntries] as AnyColumn,
+          next,
+        ]),
+        loanEntries.updatedAt,
+        sql`${now}::timestamptz`,
+      );
       if (body.status !== undefined) {
-        patch.status = body.status;
         // Stamp repaidAt when transitioning to repaid; clear it on the reverse.
         // The "already repaid?" test runs in SQL against the row being written,
         // not against `existing`: two overlapping "mark repaid" requests both

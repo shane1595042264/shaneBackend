@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
-const { mockSelect, mockInsert, mockUpdate, mockDelete, mockTransaction, mockFor } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockUpdate, mockDelete, mockTransaction, mockFor, mockStamp } = vi.hoisted(() => ({
+  mockStamp: vi.fn((_changes: unknown, _col: unknown, stamp: unknown) => ({ stamp })),
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
   mockUpdate: vi.fn(),
@@ -31,8 +32,13 @@ vi.mock("@/db/schema", () => ({
     createdAt: "loanEntries.createdAt",
     status: "loanEntries.status",
     repaidAt: "loanEntries.repaidAt",
+    updatedAt: "loanEntries.updatedAt",
+    borrowerName: "loanEntries.borrowerName",
+    amount: "loanEntries.amount",
   },
 }));
+
+vi.mock("@/modules/shared/edit-stamp", () => ({ stampIfAnyChanged: mockStamp }));
 
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((c: unknown, v: unknown) => ({ eq: { c, v } })),
@@ -620,7 +626,11 @@ describe("PATCH /api/loans/:id — ownership + status", () => {
     expect(repaidAt.sql).toBe("CASE WHEN ? = 'repaid' THEN ? ELSE ?::timestamptz END");
     expect(repaidAt.values.slice(0, 2)).toEqual(["loanEntries.status", "loanEntries.repaidAt"]);
     expect(repaidAt.values[2]).toBeInstanceOf(Date);
-    expect(updateCalls.set?.updatedAt).toBe(repaidAt.values[2]);
+    // updatedAt and repaidAt carry the same instant on a real transition.
+    const stamp = mockStamp.mock.calls[0][2] as { sql: string; values: unknown[] };
+    expect(stamp.sql).toBe("?::timestamptz");
+    expect(stamp.values[0]).toBe(repaidAt.values[2]);
+    expect(mockStamp.mock.calls[0][0]).toEqual([["loanEntries.status", "repaid"]]);
   });
 
   it("leaves repaidAt alone when status is not in the patch", async () => {
@@ -632,6 +642,27 @@ describe("PATCH /api/loans/:id — ownership + status", () => {
       body: JSON.stringify({ amount: "10" }),
     });
     expect(updateCalls.set).not.toHaveProperty("repaidAt");
+  });
+
+  // SHAN-769: updatedAt is decided in SQL from the patched columns, so a
+  // patch that repeats the stored values keeps the old stamp.
+  it("stamps updatedAt only from the patched columns, never unconditionally", async () => {
+    selectReturning([makeRow()]);
+    updateReturning([makeRow()]);
+    const res = await app.request(`/api/loans/${ENTRY_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-Test-User": USER_A },
+      body: JSON.stringify({ borrowerName: "Alice", amount: "42.50" }),
+    });
+    expect(res.status).toBe(200);
+    expect(mockStamp).toHaveBeenCalledTimes(1);
+    expect(mockStamp.mock.calls[0][0]).toEqual([
+      ["loanEntries.borrowerName", "Alice"],
+      ["loanEntries.amount", "42.50"],
+    ]);
+    expect(mockStamp.mock.calls[0][1]).toBe("loanEntries.updatedAt");
+    expect(updateCalls.set?.updatedAt).toBe(mockStamp.mock.results[0].value);
+    expect(updateCalls.set?.updatedAt).not.toBeInstanceOf(Date);
   });
 });
 
