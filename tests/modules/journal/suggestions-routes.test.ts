@@ -103,7 +103,7 @@ const SID = "11111111-1111-4111-8111-111111111111";
 describe("POST /api/journal/entries/:date/suggestions", () => {
   it("creates a suggestion when caller is non-author", async () => {
     mockGetByDate.mockResolvedValue({ entry: { id: "e1", authorId: "owner" }, currentVersion: { id: "v1", versionNum: 1 } });
-    mockGetVersion.mockResolvedValue({ id: "v1", versionNum: 1 });
+    mockGetVersion.mockResolvedValue({ id: "v1", versionNum: 1, content: "original" });
     mockCreateSug.mockResolvedValue({ id: "s1", status: "pending" });
     const res = await app.request("/api/journal/entries/2026-05-03/suggestions", {
       method: "POST",
@@ -154,6 +154,20 @@ describe("POST /api/journal/entries/:date/suggestions", () => {
       body: JSON.stringify({ base_version_num: 999, proposed_content: "edit" }),
     });
     expect(res.status).toBe(404);
+  });
+
+  // SHAN-771: an unedited Submit used to file a pending suggestion that diffs
+  // to nothing. Padding on either side does not make it a change.
+  it("returns 422 and files nothing when proposed_content matches the base version (SHAN-771)", async () => {
+    mockGetByDate.mockResolvedValue({ entry: { id: "e1", authorId: "owner" }, currentVersion: { id: "v2", versionNum: 2 } });
+    mockGetVersion.mockResolvedValue({ id: "v1", versionNum: 1, content: "same body\n" });
+    const res = await app.request("/api/journal/entries/2026-05-03/suggestions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Test-User": "stranger" },
+      body: JSON.stringify({ base_version_num: 1, proposed_content: "  same body  " }),
+    });
+    expect(res.status).toBe(422);
+    expect(mockCreateSug).not.toHaveBeenCalled();
   });
 
   // SHAN-529: base_version_num is looked up against journal_versions.version_num,

@@ -580,6 +580,12 @@ journalRoutes.post(
 
     const baseVersion = await getVersion(row.entry.id, base_version_num);
     if (!baseVersion) return c.json({ error: "Base version not found" }, 404);
+    // SHAN-771: a proposal identical to its base diffs to nothing, yet it
+    // would still sit in the author's inbox and pending count until rejected.
+    // proposed_content is already trimmed by the schema; older bodies may not be.
+    if (proposed_content === baseVersion.content.trim()) {
+      return c.json({ error: "Suggestion changes nothing: it matches the base version" }, 422);
+    }
 
     const authorTimezone = await getUserTimezone(userId);
     const suggestion = await createSuggestion({
