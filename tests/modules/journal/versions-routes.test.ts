@@ -2,7 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
-const { mockGetByDate, mockAppend, mockListV, mockGetV, mockRevert } = vi.hoisted(() => ({
+const { mockGetByDate, mockAppend, mockListV, mockGetV, mockRevert, mockRecord } = vi.hoisted(() => ({
+  mockRecord: vi.fn(),
   mockGetByDate: vi.fn(),
   mockAppend: vi.fn(),
   mockListV: vi.fn(),
@@ -25,6 +26,11 @@ vi.mock("@/modules/journal/versions-repo", () => ({
   VersionConflictError: class extends Error {
     constructor(public currentVersionNum: number) { super("VersionConflict"); this.name = "VersionConflict"; }
   },
+}));
+vi.mock("@/modules/journal/activity-repo", () => ({
+  recordActivity: mockRecord,
+  listActivity: vi.fn(),
+  listActivityForEntry: vi.fn(),
 }));
 // SHAN-475: every journal route now runs requireJournalMembership. These
 // suites are about the routes, not the gate, so let everyone through here;
@@ -199,6 +205,22 @@ describe("POST /api/journal/entries/:date/revert", () => {
     });
     expect(res.status).toBe(200);
     expect(mockRevert).toHaveBeenCalledWith("e1", 2, "u1", 5);
+    expect(mockRecord).toHaveBeenCalledWith(expect.objectContaining({ action: "entry.revert" }));
+  });
+
+  // SHAN-770: reverting to the body that is already current writes nothing,
+  // so the activity log gets no entry.revert either.
+  it("logs no activity when the revert changes nothing", async () => {
+    mockGetByDate.mockResolvedValue({ entry: { authorId: "u1", id: "e1" }, currentVersion: { versionNum: 5 } });
+    mockRevert.mockResolvedValue({ id: "v5", versionNum: 5 });
+    const res = await app.request("/api/journal/entries/2026-04-29/revert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Test-User": "u1", "If-Match": "5" },
+      body: JSON.stringify({ target_version_num: 5 }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ versionNum: 5, versionId: "v5" });
+    expect(mockRecord).not.toHaveBeenCalled();
   });
 
   it("returns 403 when non-author tries to revert", async () => {

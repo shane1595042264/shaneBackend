@@ -482,6 +482,9 @@ journalRoutes.post(
 
     try {
       const v = await revertToVersion(row.entry.id, target_version_num, userId, ifMatchNum);
+      // SHAN-770: the repo hands back the If-Match version unchanged when the
+      // target's body is already current; nothing was written, so log nothing.
+      if (v.versionNum === ifMatchNum) return c.json({ versionNum: v.versionNum, versionId: v.id });
       await recordActivity({
         entryId: row.entry.id,
         entryDate: date,

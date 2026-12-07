@@ -38,7 +38,11 @@ export async function appendDirectVersion(input: AppendInput) {
       .for("update");
 
     const [latest] = await tx
-      .select({ versionNum: journalVersions.versionNum, id: journalVersions.id })
+      .select({
+        versionNum: journalVersions.versionNum,
+        id: journalVersions.id,
+        contentHash: journalVersions.contentHash,
+      })
       .from(journalVersions)
       .where(eq(journalVersions.entryId, input.entryId))
       .orderBy(desc(journalVersions.versionNum))
@@ -48,13 +52,21 @@ export async function appendDirectVersion(input: AppendInput) {
       throw new VersionConflictError(latest?.versionNum ?? 0);
     }
 
+    // SHAN-770: a revert to the version that is already current is not an
+    // edit. Answer with that version and write nothing, so the history gains
+    // no empty entry and editCount and updatedAt stay put. After the If-Match
+    // check on purpose: a stale header is still a 409. Mirrors the blog's
+    // SHAN-759.
+    const contentHash = hashContent(input.content);
+    if (latest.contentHash === contentHash) return latest;
+
     const [version] = await tx
       .insert(journalVersions)
       .values({
         entryId: input.entryId,
         versionNum: latest.versionNum + 1,
         content: input.content,
-        contentHash: hashContent(input.content),
+        contentHash,
         editorId: input.editorId,
         source: input.source ?? "direct",
         suggestionId: input.suggestionId,

@@ -36,6 +36,7 @@ import {
   revertToVersion,
   VersionConflictError,
 } from "@/modules/journal/versions-repo";
+import { hashContent } from "@/modules/journal/entries-repo";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -102,6 +103,42 @@ describe("appendDirectVersion", () => {
     expect(lock.for as any).toHaveBeenCalledWith("update");
     expect(lock.where as any).toHaveBeenCalledWith({ c: undefined, v: "e1" });
     expect(latest.for as any).not.toHaveBeenCalled();
+  });
+
+  // SHAN-770: a revert to the version already current inserted an identical
+  // N + 1 and bumped editCount and updatedAt.
+  it("writes nothing and returns the current version when the body is unchanged", async () => {
+    const tx = {
+      select: vi.fn(() => chain([{ id: "v3", versionNum: 3, contentHash: hashContent("same") }])),
+      insert: vi.fn(),
+      update: vi.fn(),
+    };
+    mockTransaction.mockImplementation(async (fn: any) => fn(tx));
+
+    const v = await appendDirectVersion({
+      entryId: "e1",
+      editorId: "u1",
+      content: "same",
+      ifMatchVersionNum: 3,
+      source: "revert",
+    });
+
+    expect(v).toMatchObject({ id: "v3", versionNum: 3 });
+    expect(tx.insert).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it("still 409s an unchanged body sent with a stale If-Match", async () => {
+    const tx = {
+      select: vi.fn(() => chain([{ id: "v3", versionNum: 3, contentHash: hashContent("same") }])),
+      insert: vi.fn(),
+    };
+    mockTransaction.mockImplementation(async (fn: any) => fn(tx));
+
+    await expect(
+      appendDirectVersion({ entryId: "e1", editorId: "u1", content: "same", ifMatchVersionNum: 2 })
+    ).rejects.toMatchObject({ name: "VersionConflict", currentVersionNum: 3 });
+    expect(tx.insert).not.toHaveBeenCalled();
   });
 
   it("supports source='suggestion' with suggestion_id", async () => {
