@@ -35,13 +35,20 @@ export async function upsertContent(
   content: CourseContent,
   stats: ContentStats,
 ): Promise<{ updatedAt: Date }> {
-  const now = new Date();
+  // SHAN-772: updatedAt seeds every learner's recall draw, so a re-save of the
+  // same document must keep it, or each open recall check is re-drawn and its
+  // submit 409s. jsonb equality ignores key order; decided inside the upsert.
   const [row] = await db
     .insert(courseContent)
     .values({ courseId, content, lessonCount: stats.lessons, stepCount: stats.steps })
     .onConflictDoUpdate({
       target: courseContent.courseId,
-      set: { content, lessonCount: stats.lessons, stepCount: stats.steps, updatedAt: now },
+      set: {
+        content,
+        lessonCount: stats.lessons,
+        stepCount: stats.steps,
+        updatedAt: sql`case when ${courseContent.content} is distinct from excluded.content then now() else ${courseContent.updatedAt} end`,
+      },
     })
     .returning({ updatedAt: courseContent.updatedAt });
   return row;

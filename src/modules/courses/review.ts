@@ -23,11 +23,20 @@ export interface ReviewVerdict {
 }
 
 /**
- * The version of a lesson document. Key order is fixed by the validator, which
- * rebuilds every document it saves, so the same course always hashes the same.
+ * The version of a lesson document. Keys are sorted before hashing (SHAN-772):
+ * a document read back from the jsonb column comes in Postgres's key order,
+ * not the validator's, so a plain JSON.stringify hashed the same course two
+ * ways and every save looked like an edit.
  */
 export function contentHash(content: CourseContent): string {
-  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+  return createHash("sha256").update(JSON.stringify(content, sortedKeys)).digest("hex");
+}
+
+function sortedKeys(_key: string, value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
 }
 
 /**

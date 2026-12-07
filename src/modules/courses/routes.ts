@@ -681,8 +681,9 @@ coursesRoutes.put(
     // review when its lessons change. It stops issuing certificates until a
     // reviewer has read the new version.
     const hash = contentHash(result.content);
+    const changed = !prior || contentHash(prior.content) !== hash;
     let review: ReviewRow | null = null;
-    if (!prior || contentHash(prior.content) !== hash) {
+    if (changed) {
       const latest = await latestReview(id);
       if (course.certified || latest?.status === "pending") {
         if (course.visibility !== "private") {
@@ -703,11 +704,11 @@ coursesRoutes.put(
     }
     // A lessons-only course has no deck to estimate from, so its length is
     // whatever the lessons add up to. A deck's own estimate is left alone.
-    const row = await updateCourse(
-      id,
-      userId,
-      course.url ? {} : { durationMinutes: result.stats.estimatedMinutes },
-    );
+    // SHAN-772: a deck's patch is empty, and an empty patch always stamps
+    // updatedAt, so it is only sent when the lessons actually changed.
+    const row = course.url
+      ? changed ? await updateCourse(id, userId, {}) : course
+      : await updateCourse(id, userId, { durationMinutes: result.stats.estimatedMinutes });
     const meta = await metaFor(id, userId);
     return c.json({
       content: result.content,

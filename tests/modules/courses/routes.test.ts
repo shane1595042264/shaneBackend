@@ -1129,6 +1129,19 @@ describe("PUT /api/courses/:id/content", () => {
     expect(body.content.units[0].id).toBe("the-trip");
   });
 
+  // SHAN-772: a deck's patch is empty, and an empty patch stamps updatedAt.
+  it("does not touch a deck course when the lessons are unchanged", async () => {
+    const normalised = validateCourseContent(lessonDoc);
+    if (!normalised.ok) throw new Error("fixture is invalid");
+    m.getCourseById.mockResolvedValue(courseRow);
+    m.getContent.mockResolvedValueOnce({ content: normalised.content, lessonCount: 1, stepCount: 2, updatedAt: new Date() });
+    const res = await req(`/api/courses/${courseRow.id}/content`, "PUT", lessonDoc);
+    expect(res.status).toBe(200);
+    expect(m.upsertContent).toHaveBeenCalledTimes(1);
+    expect(m.updateCourse).not.toHaveBeenCalled();
+    expect((await res.json()).course.slug).toBe(courseRow.slug);
+  });
+
   it("syncs a lessons-only course's duration to the lessons", async () => {
     m.getCourseById.mockResolvedValue({ ...courseRow, url: null });
     await req(`/api/courses/${courseRow.id}/content`, "PUT", lessonDoc);

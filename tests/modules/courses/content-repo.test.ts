@@ -1,20 +1,29 @@
 // tests/modules/courses/content-repo.test.ts
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockDelete, deletes } = vi.hoisted(() => {
+const { mockDelete, deletes, mockInsert, upserts } = vi.hoisted(() => {
   const deletes: { table: unknown; where: unknown }[] = [];
   const mockDelete = vi.fn((table: unknown) => ({
     where: vi.fn(async (where: unknown) => {
       deletes.push({ table, where });
     }),
   }));
-  return { mockDelete, deletes };
+  const upserts: { set: Record<string, unknown> }[] = [];
+  const mockInsert = vi.fn(() => ({
+    values: vi.fn(() => ({
+      onConflictDoUpdate: vi.fn((config: { set: Record<string, unknown> }) => {
+        upserts.push(config);
+        return { returning: vi.fn(async () => [{ updatedAt: new Date() }]) };
+      }),
+    })),
+  }));
+  return { mockDelete, deletes, mockInsert, upserts };
 });
 
-vi.mock("@/db/client", () => ({ db: { delete: mockDelete } }));
+vi.mock("@/db/client", () => ({ db: { delete: mockDelete, insert: mockInsert } }));
 
 vi.mock("@/db/schema", () => ({
-  courseContent: { courseId: {} },
+  courseContent: { courseId: {}, content: { col: "content" }, updatedAt: { col: "updatedAt" } },
   courseProgress: { name: "progress", userId: {}, courseId: {} },
   courseExamResults: { name: "exams", userId: {}, courseId: {}, updatedAt: {} },
   courseRecallResults: { name: "recall", userId: {}, courseId: {}, passedAt: { col: "passedAt" } },
@@ -27,10 +36,33 @@ vi.mock("drizzle-orm", () => ({
   isNull: vi.fn((a) => ({ a, op: "isNull" })),
   isNotNull: vi.fn((a) => ({ a, op: "isNotNull" })),
   inArray: vi.fn((a, b) => ({ a, b, op: "inArray" })),
-  sql: Object.assign(() => ({}), { raw: (s: string) => s }),
+  sql: Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) => ({ sql: strings.join("?"), values }),
+    { raw: (s: string) => s },
+  ),
 }));
 
-import { resetProgress } from "@/modules/courses/content-repo";
+import { resetProgress, upsertContent } from "@/modules/courses/content-repo";
+import type { CourseContent } from "@/modules/courses/content-schema";
+
+describe("upsertContent", () => {
+  beforeEach(() => {
+    upserts.length = 0;
+  });
+
+  // SHAN-772: updatedAt seeds every open recall draw, so re-saving the same
+  // document must keep it rather than stamp now().
+  it("stamps updatedAt only when the stored document differs", async () => {
+    await upsertContent("course-1", { units: [] } as unknown as CourseContent, {
+      lessons: 0,
+      steps: 0,
+    } as never);
+    const updatedAt = upserts[0].set.updatedAt as { sql: string; values: unknown[] };
+    expect(updatedAt).not.toBeInstanceOf(Date);
+    expect(updatedAt.sql).toBe("case when ? is distinct from excluded.content then now() else ? end");
+    expect(updatedAt.values).toEqual([{ col: "content" }, { col: "updatedAt" }]);
+  });
+});
 
 describe("resetProgress", () => {
   beforeEach(() => {

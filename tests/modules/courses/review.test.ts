@@ -91,6 +91,19 @@ describe("contentHash", () => {
     edited.units[0].title = "Poles and residues";
     expect(contentHash(edited)).not.toBe(contentHash(content));
   });
+
+  // SHAN-772: the jsonb column hands documents back in its own key order.
+  it("ignores key order", () => {
+    const reorder = (v: unknown): unknown =>
+      Array.isArray(v)
+        ? v.map(reorder)
+        : v && typeof v === "object"
+          ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reorder(x)]))
+          : v;
+    const reordered = reorder(content) as CourseContent;
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(content));
+    expect(contentHash(reordered)).toBe(contentHash(content));
+  });
 });
 
 describe("parseReview", () => {
