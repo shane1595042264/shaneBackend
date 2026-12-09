@@ -192,14 +192,25 @@ export async function upsertCover(
   courseId: string,
   mimeType: string,
   data: Buffer,
-): Promise<void> {
-  await db
+): Promise<{ updatedAt: Date }> {
+  // SHAN-774: updatedAt is the cover URL's ?v=, and that URL is cached as
+  // immutable for a year, so re-uploading the same picture must keep it or
+  // every visitor downloads the cover again. Decided inside the upsert; the
+  // bytes alone decide it, since mimeType is sniffed from them.
+  const [row] = await db
     .insert(courseCovers)
     .values({ courseId, mimeType, byteSize: data.length, data })
     .onConflictDoUpdate({
       target: courseCovers.courseId,
-      set: { mimeType, byteSize: data.length, data, updatedAt: new Date() },
-    });
+      set: {
+        mimeType,
+        byteSize: data.length,
+        data,
+        updatedAt: sql`case when ${courseCovers.data} is distinct from excluded.data then now() else ${courseCovers.updatedAt} end`,
+      },
+    })
+    .returning({ updatedAt: courseCovers.updatedAt });
+  return row;
 }
 
 export async function getCover(

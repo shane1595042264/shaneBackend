@@ -1369,8 +1369,9 @@ coursesRoutes.put(
     if (!mime) {
       return c.json({ error: "Unsupported image type - png/jpeg/gif/webp only" }, 415);
     }
-    await upsertCover(id, mime, buffer);
-    return c.json({ coverUrl: `/api/courses/covers/${id}?v=${Date.now()}` });
+    // The stored stamp, so this is the URL every read renders (SHAN-774).
+    const { updatedAt } = await upsertCover(id, mime, buffer);
+    return c.json({ coverUrl: coverUrlFor(id, updatedAt) });
   },
 );
 

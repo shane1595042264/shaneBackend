@@ -745,9 +745,12 @@ describe("PUT /api/courses/:id/cover", () => {
     expect(res.status).toBe(415);
   });
 
-  it("stores a real png and returns a cache-busted coverUrl", async () => {
+  it("stores a real png and returns the coverUrl stamped with the stored updatedAt", async () => {
     m.getCourseById.mockResolvedValue(courseRow);
-    m.upsertCover.mockResolvedValue(undefined);
+    // SHAN-774: an identical re-upload keeps the old stamp, so the answer has
+    // to carry the stored one, not the time of the request.
+    const stored = new Date("2026-11-01T12:00:00.000Z");
+    m.upsertCover.mockResolvedValue({ updatedAt: stored });
     const png = new File([PNG_MAGIC], "cover.png", { type: "image/png" });
     const res = await app.request(`/api/courses/${courseRow.id}/cover`, {
       method: "PUT",
@@ -760,7 +763,9 @@ describe("PUT /api/courses/:id/cover", () => {
       "image/png",
       expect.any(Buffer),
     );
-    expect((await res.json()).coverUrl).toContain(`/api/courses/covers/${courseRow.id}?v=`);
+    expect((await res.json()).coverUrl).toBe(
+      `/api/courses/covers/${courseRow.id}?v=${stored.getTime()}`,
+    );
   });
 
   it("404s for a non-owner", async () => {

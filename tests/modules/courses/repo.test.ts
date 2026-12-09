@@ -107,6 +107,7 @@ import {
   updateCourse,
   deleteCourse,
   upsertRating,
+  upsertCover,
   ratingSummaryFor,
   myRatingFor,
   deleteCourseComment,
@@ -290,6 +291,26 @@ describe("updateCourse / deleteCourse ownership", () => {
     const dc = deleteChain([{ id: "c1" }]);
     mockDelete.mockReturnValue(dc.chain);
     await expect(deleteCourse("c1", "u1")).resolves.toBe(true);
+  });
+});
+
+describe("upsertCover (SHAN-774)", () => {
+  it("stamps updatedAt only when the stored bytes differ, and returns the stored stamp", async () => {
+    const stored = new Date("2026-11-01T12:00:00.000Z");
+    const returning = vi.fn(() => Promise.resolve([{ updatedAt: stored }]));
+    const onConflictDoUpdate = vi.fn(() => ({ returning }));
+    const values = vi.fn(() => ({ onConflictDoUpdate }));
+    mockInsert.mockReturnValue({ values });
+
+    const data = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    await expect(upsertCover("c1", "image/png", data)).resolves.toEqual({ updatedAt: stored });
+
+    const { set } = (onConflictDoUpdate.mock.calls[0] as unknown as [{ set: Record<string, unknown> }])[0];
+    expect(set).toMatchObject({ mimeType: "image/png", byteSize: 4, data });
+    // Not a JS Date: the CASE keeps the old stamp for an identical re-upload.
+    expect(set.updatedAt).not.toBeInstanceOf(Date);
+    const text = (set.updatedAt as { strings: string[] }).strings.join("?");
+    expect(text).toContain("is distinct from excluded.data then now() else");
   });
 });
 
