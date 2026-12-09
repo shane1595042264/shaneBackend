@@ -1990,6 +1990,8 @@ export const readerNotes = pgTable(
     meta: jsonb("meta"),
     content: text("content").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // SHAN-775: set when an edit changed the content; null on a never-edited note.
+    editedAt: timestamp("edited_at", { withTimezone: true }),
   },
   (t) => [
     index("reader_notes_user_resource_idx").on(t.userId, t.surface, t.resourceId),

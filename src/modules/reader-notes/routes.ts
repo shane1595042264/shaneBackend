@@ -7,6 +7,7 @@ import { requireAuth, requireBrowserSession } from "@/modules/auth/middleware";
 import { anchorSchema, noteMetaSchema } from "@/modules/ai/note-schemas";
 import { isSiteOwner } from "@/modules/courses/repo";
 import { queueNoteForKnowledge } from "@/modules/knowledge/ingest";
+import { stampIfChanged } from "@/modules/shared/edit-stamp";
 import { uuidId } from "@/modules/shared/validators";
 import { zValidator } from "@/modules/shared/zod-validator";
 
@@ -135,7 +136,27 @@ async function resolvePage(
   return row.userId === userId || (await isSiteOwner(userId)) ? { isPublic: false } : null;
 }
 
-readerNotesRoutes.delete("/:id", zValidator("param", z.object({ id: uuidId("Invalid id") })), async (c) => {
+const idParam = z.object({ id: uuidId("Invalid id") });
+const editBody = z.object({ content: z.string().trim().min(1).max(10_000) }).strict();
+
+/**
+ * SHAN-775: fix a note's words without deleting it (which takes its replies
+ * with it). Content only: the anchor and meta stay as written. editedAt moves
+ * only when the content does, so saving an unchanged note tags nothing. An
+ * edit is not re-filed to knowledge; the card took the note as first written.
+ */
+readerNotesRoutes.patch("/:id", zValidator("param", idParam), zValidator("json", editBody), async (c) => {
+  const userId = c.get("userId") as string;
+  const { content } = c.req.valid("json");
+  const [note] = await db
+    .update(readerNotes)
+    .set({ content, editedAt: stampIfChanged(readerNotes.content, content, readerNotes.editedAt) })
+    .where(and(eq(readerNotes.id, c.req.valid("param").id), eq(readerNotes.userId, userId)))
+    .returning();
+  return note ? c.json({ note }) : c.json({ error: "Note not found" }, 404);
+});
+
+readerNotesRoutes.delete("/:id", zValidator("param", idParam), async (c) => {
   const userId = c.get("userId") as string;
   const rows = await db
     .delete(readerNotes)

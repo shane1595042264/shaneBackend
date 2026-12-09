@@ -1,15 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
-const { mockSelect, mockInsert, mockDelete, mockQueueNote, mockIsSiteOwner } = vi.hoisted(() => ({
+const { mockSelect, mockInsert, mockUpdate, mockDelete, mockQueueNote, mockIsSiteOwner } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockInsert: vi.fn(),
+  mockUpdate: vi.fn(),
   mockDelete: vi.fn(),
   mockQueueNote: vi.fn(),
   mockIsSiteOwner: vi.fn(),
 }));
 
-vi.mock("@/db/client", () => ({ db: { select: mockSelect, insert: mockInsert, delete: mockDelete } }));
+vi.mock("@/db/client", () => ({ db: { select: mockSelect, insert: mockInsert, update: mockUpdate, delete: mockDelete } }));
 vi.mock("@/db/schema", () => ({
   readerNotes: {
     id: "rn.id",
@@ -17,7 +18,9 @@ vi.mock("@/db/schema", () => ({
     surface: "rn.surface",
     resourceId: "rn.resourceId",
     parentId: "rn.parentId",
+    content: "rn.content",
     createdAt: "rn.createdAt",
+    editedAt: "rn.editedAt",
   },
   courses: { id: "c.id", visibility: "c.visibility", userId: "c.userId" },
   blogPosts: { id: "bp.id", status: "bp.status", authorId: "bp.authorId" },
@@ -29,6 +32,9 @@ vi.mock("drizzle-orm", () => ({
   asc: vi.fn((c: unknown) => ({ asc: c })),
 }));
 vi.mock("@/modules/knowledge/ingest", () => ({ queueNoteForKnowledge: mockQueueNote }));
+vi.mock("@/modules/shared/edit-stamp", () => ({
+  stampIfChanged: (content: unknown, next: unknown, stamp: unknown) => ({ stampIfChanged: [content, next, stamp] }),
+}));
 vi.mock("@/modules/courses/repo", () => ({ isSiteOwner: mockIsSiteOwner }));
 vi.mock("@/modules/auth/middleware", () => ({
   requireAuth: async (c: any, next: any) => {
@@ -176,5 +182,48 @@ describe("reader notes", () => {
     mockDelete.mockReturnValueOnce({ where: () => ({ returning: () => Promise.resolve([]) }) });
     const res = await app.request(`/api/reader-notes/${NOTE_ID}`, { method: "DELETE", headers: { "X-Test-User": "u1" } });
     expect(res.status).toBe(404);
+  });
+
+  describe("PATCH /:id", () => {
+    let set: Record<string, unknown> | null = null;
+    let where: unknown = null;
+    const updateReturns = (rows: unknown[]) =>
+      mockUpdate.mockReturnValueOnce({
+        set: (v: Record<string, unknown>) => {
+          set = v;
+          return { where: (w: unknown) => ((where = w), { returning: () => Promise.resolve(rows) }) };
+        },
+      });
+    const patch = (body: unknown, headers: Record<string, string> = { "X-Test-User": "u1" }) =>
+      app.request(`/api/reader-notes/${NOTE_ID}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+
+    it("rewrites the caller's own note and stamps editedAt only when the content changes", async () => {
+      updateReturns([{ id: NOTE_ID, content: "Fixed.", editedAt: "2026-12-09T00:00:00Z" }]);
+      const res = await patch({ content: "  Fixed.  " });
+      expect(res.status).toBe(200);
+      expect((await res.json()).note).toMatchObject({ id: NOTE_ID, content: "Fixed." });
+      expect(set).toEqual({ content: "Fixed.", editedAt: { stampIfChanged: ["rn.content", "Fixed.", "rn.editedAt"] } });
+      expect(where).toEqual({ and: [{ eq: ["rn.id", NOTE_ID] }, { eq: ["rn.userId", "u1"] }] });
+      expect(mockQueueNote).not.toHaveBeenCalled();
+    });
+
+    it("answers 404 for someone else's note or a missing one", async () => {
+      updateReturns([]);
+      const res = await patch({ content: "x" });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Note not found" });
+    });
+
+    it("refuses blank content, other fields, PATs and signed-out callers", async () => {
+      expect((await patch({ content: "   " })).status).toBe(400);
+      expect((await patch({ content: "x", anchor })).status).toBe(400);
+      expect((await patch({ content: "x" }, {})).status).toBe(401);
+      expect((await patch({ content: "x" }, { "X-Test-User": "u1", "X-Test-Token": "t" })).status).toBe(403);
+      expect(mockUpdate).not.toHaveBeenCalled();
+    });
   });
 });
