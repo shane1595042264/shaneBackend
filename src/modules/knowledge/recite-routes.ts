@@ -8,6 +8,7 @@ import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { trimmedRequired, uuidId } from "@/modules/shared/validators";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { upsertLocation } from "@/modules/practice/locations-repo";
+import { vocabEditStamp } from "@/modules/vocabulary/edit-stamp";
 import { applyLocationDelta, computeLongTermMemorized } from "./memorization";
 import { buildHints, judgeRecital } from "./recite";
 
@@ -168,13 +169,12 @@ reciteRoutes.post(
         .for("update");
       if (!row) return [];
       const locations = applyLocationDelta(row.locations, [saved.name]);
+      // SHAN-773: a pass at a place the card already holds (practice memorized
+      // it there mid-sitting, a second tab, a retried pass) changes nothing.
+      const set = { memorizationLocations: locations, longTermMemorized: computeLongTermMemorized(locations) };
       return tx
         .update(vocabWords)
-        .set({
-          memorizationLocations: locations,
-          longTermMemorized: computeLongTermMemorized(locations),
-          updatedAt: new Date(),
-        })
+        .set({ ...set, updatedAt: vocabEditStamp(set) })
         .where(eq(vocabWords.id, id))
         .returning();
     });

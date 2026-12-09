@@ -7,6 +7,7 @@ const {
   mockInsertValues,
   mockUpsert,
   mockUpdate,
+  mockSet,
   mockGetSettings,
 } = vi.hoisted(() => ({
   mockSelectLimit: vi.fn(),
@@ -15,6 +16,7 @@ const {
   mockInsertValues: vi.fn(),
   mockUpsert: vi.fn(),
   mockUpdate: vi.fn(),
+  mockSet: vi.fn(),
   mockGetSettings: vi.fn(),
 }));
 
@@ -36,7 +38,12 @@ vi.mock("@/db/client", () => {
       }),
     }),
   });
-  const update = () => ({ set: () => ({ where: () => mockUpdate() }) });
+  const update = () => ({
+    set: (values: unknown) => {
+      mockSet(values);
+      return { where: () => mockUpdate() };
+    },
+  });
   return {
     db: {
       transaction: (fn: (tx: unknown) => unknown) => {
@@ -63,6 +70,8 @@ vi.mock("@/modules/practice/settings-repo", () => ({
   getSettings: (...a: unknown[]) => mockGetSettings(...a),
 }));
 
+import { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { applyReview } from "@/modules/practice/vocab-srs-repo";
 
 const NOW = new Date("2026-07-24T12:00:00Z");
@@ -122,6 +131,21 @@ describe("applyReview", () => {
     const res = await applyReview({ ...baseInput, grade: "remember" });
     expect(res.memorized).toBe(true);
     expect(res.longTermMemorized).toBe(true); // 6 + Home = 7
+  });
+
+  // SHAN-773: the card may already hold the place (recited there, or added in
+  // the knowledge panel), so updatedAt moves only if the stored list differs.
+  it("stamps the card's updatedAt with a CASE over the written columns, not a Date", async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([{ level: 2, dueAt: NOW, memorizedAt: null, reps: 4, lapses: 0 }])
+      .mockResolvedValueOnce([{ locations: ["Home"] }]);
+    await applyReview({ ...baseInput, grade: "remember" });
+    const values = mockSet.mock.calls[0][0] as Record<string, unknown>;
+    expect(values.memorizationLocations).toEqual(["Home"]);
+    expect(values.updatedAt).toBeInstanceOf(SQL);
+    const { sql: text, params } = new PgDialect().sqlToQuery(values.updatedAt as SQL);
+    expect(text).toMatch(/^case when \(.*"memorization_locations" is distinct from \$1::jsonb.*\) then now\(\) else "vocab_words"\."updated_at" end$/);
+    expect(params[0]).toBe(JSON.stringify(["Home"]));
   });
 
   it("forget → not memorized, no card write", async () => {

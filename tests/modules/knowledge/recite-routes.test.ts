@@ -219,6 +219,25 @@ describe("POST /api/knowledge/entries/:id/recite", () => {
     );
   });
 
+  // SHAN-773: a pass at a place the card already holds merges to the stored
+  // list, so updatedAt (sitemap lastmod, /terms order) is decided in the UPDATE.
+  it("stamps updatedAt only when the merged locations differ from the stored ones", async () => {
+    cardIs(card({ memorizationLocations: ["pmg", "Mirra"] }));
+    mockJudge.mockResolvedValue({ correct: true, score: 95, feedback: "Got it.", judge: "ai" });
+    const set = vi.fn(() => ({ where: () => ({ returning: () => Promise.resolve([card({ memorizationLocations: ["pmg", "Mirra"] })]) }) }));
+    mockTransaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+      fn({
+        select: () => ({ from: () => ({ where: () => ({ for: () => Promise.resolve([{ locations: ["pmg", "Mirra"] }]) }) }) }),
+        update: () => ({ set }),
+      })
+    );
+    expect((await attempt({ location: "mirra" })).status).toBe(200);
+    const patch = (set.mock.calls[0] as unknown[])[0] as Record<string, any>;
+    expect(patch.memorizationLocations).toEqual(["pmg", "Mirra"]);
+    expect(patch.updatedAt).not.toBeInstanceOf(Date);
+    expect(patch.updatedAt.sql).toBe("case when ? then now() else ? end");
+  });
+
   it("503s when grading has no fallback left", async () => {
     cardIs(card());
     mockJudge.mockRejectedValue(new Error("no model"));

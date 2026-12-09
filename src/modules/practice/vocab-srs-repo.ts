@@ -4,6 +4,7 @@ import { vocabSrs, vocabReviews, vocabWords } from "@/db/schema";
 import { getSettings } from "./settings-repo";
 import { applyGrade, type SrsState } from "./vocab-srs";
 import { applyLocationDelta, computeLongTermMemorized } from "@/modules/knowledge/memorization";
+import { vocabEditStamp } from "@/modules/vocabulary/edit-stamp";
 
 export interface ApplyReviewInput {
   userId: string;
@@ -121,9 +122,12 @@ export async function applyReview(input: ApplyReviewInput): Promise<ApplyReviewR
         .for("update");
       const locations = applyLocationDelta(card?.locations, [input.locationName]);
       const longTerm = computeLongTermMemorized(locations);
+      // SHAN-773: the card may already hold this place (recited there, or
+      // added in the knowledge panel); then nothing on it changed.
+      const set = { memorizationLocations: locations, longTermMemorized: longTerm };
       await tx
         .update(vocabWords)
-        .set({ memorizationLocations: locations, longTermMemorized: longTerm, updatedAt: now })
+        .set({ ...set, updatedAt: vocabEditStamp(set) })
         .where(eq(vocabWords.id, input.itemId));
       return longTerm;
     });
