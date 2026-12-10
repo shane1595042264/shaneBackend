@@ -212,7 +212,7 @@ describe("slot assignments are browser-session only", () => {
     const res = await app.request("/api/slot-assignments", {
       headers: {
         "X-Test-User": "u1",
-        "X-Test-Scopes": "entries:write,suggestions:write,comments:write,reactions:write,knowledge:write,trips:write,practice:write",
+        "X-Test-Scopes": "entries:write,suggestions:write,comments:write,reactions:write,knowledge:write,trips:write,practice:write,humor:write",
       },
     });
     expect(res.status).toBe(403);

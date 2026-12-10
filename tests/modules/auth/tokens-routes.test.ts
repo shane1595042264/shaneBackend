@@ -52,6 +52,18 @@ describe("POST /api/auth/tokens", () => {
     expect(mockMint).toHaveBeenCalledWith("user-1", "convey", ["entries:write"]);
   });
 
+  it("mints a humor:write token for the Humor watcher agent", async () => {
+    mockMint.mockResolvedValue({ raw: "pat_humor", id: "tok-h" });
+    const tok = await jwt("user-1");
+    const res = await app.request("/api/auth/tokens", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "humor watcher", scopes: ["humor:write"] }),
+    });
+    expect(res.status).toBe(201);
+    expect(mockMint).toHaveBeenCalledWith("user-1", "humor watcher", ["humor:write"]);
+  });
+
   it("returns 401 without auth", async () => {
     const res = await app.request("/api/auth/tokens", {
       method: "POST",

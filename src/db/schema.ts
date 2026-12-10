@@ -2051,3 +2051,46 @@ export const blogReadingPositions = pgTable(
     index("blog_reading_positions_user_updated_idx").on(t.userId, t.updatedAt),
   ],
 );
+
+// ------------------------------------------------------------------
+// humor_entries — "Humor" element: Shane's private joke bank.
+// One row per clip that made him laugh (YouTube, Instagram, Bilibili,
+// TikTok, X). He pastes the link; a local agent pipeline downloads and
+// watches the clip and writes summary/tags/analysis back through the API
+// with a PAT. Research agents add trending memes as source 'research'.
+// Permanent until deleted. `url` is stored in its canonical clip form
+// (one https spelling per clip, see modules/humor/url.ts) so the
+// (user_id, url) unique constraint is the dedupe. platform/source/status
+// are enforced by the zod schemas in modules/humor/routes.ts.
+// ------------------------------------------------------------------
+export const humorEntries = pgTable(
+  "humor_entries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    // 'youtube' | 'instagram' | 'bilibili' | 'tiktok' | 'x' | 'other', derived
+    // from the host on create.
+    platform: text("platform").notNull(),
+    // 'bank' (Shane's own pick) | 'research' (a trending meme an agent found).
+    source: text("source").notNull().default("bank"),
+    title: text("title"),
+    note: text("note"),
+    // 'pending' | 'watched' | 'failed' — the watcher pipeline's progress.
+    status: text("status").notNull().default("pending"),
+    summary: text("summary"),
+    tags: text("tags").array().notNull().default([]),
+    analysis: jsonb("analysis"),
+    // 'YYYY-MM' the meme was trending, for research entries.
+    trendMonth: text("trend_month"),
+    watchedAt: timestamp("watched_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("humor_entries_user_url_unique").on(t.userId, t.url),
+    index("humor_entries_user_created_idx").on(t.userId, t.createdAt.desc()),
+  ],
+);

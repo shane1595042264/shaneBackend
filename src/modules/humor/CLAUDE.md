@@ -1,0 +1,50 @@
+# `modules/humor` — module notes
+
+Shane's private joke bank (the Humor element, `/humor` on the frontend). He pastes links to clips that made him laugh (YouTube, Instagram reels, Bilibili, TikTok, X). A local agent pipeline downloads and watches each clip and writes `status`/`summary`/`tags`/`analysis` back through `PATCH` with a PAT. Research agents add trending memes with `source: "research"` and a `trendMonth`. Entries stay until Shane deletes them.
+
+## Files
+
+- `url.ts` — pure functions, the contract's CANONICAL CLIP URL v2 (rules below). `platformForUrl` maps the host to a platform from a fixed host table; `normalizeHumorUrl` is the one stored spelling of a clip.
+- `repo.ts` — Drizzle queries, every one scoped by `userId`. Create uses `ON CONFLICT (user_id, url) DO NOTHING` and then looks the existing row up, so a duplicate paste is a `{ duplicateId }` result (409 in the route), never a 500 or a second row.
+- `routes.ts` — the API, mounted at `/api/humor`.
+
+## API (fixed contract, the frontend consumes it as-is)
+
+Every route, reads included: `requireAuth` + `requireScope("humor:write")`. Browser JWTs bypass scopes. Writes also take the per-PAT `humor-write` bucket, 60/min.
+
+- `GET /` `?source=bank|research&status=pending|watched|failed&q=&limit=1..200 (100)&cursor=` → `{ entries, nextCursor }`, newest first by `(created_at, id)` via `shared/keyset.ts`. `q` is a case-insensitive substring of title, note, summary, url or any single tag (through `likeContains`). `q` never 400s on length: the contract sets no limit and the page's search box has no `maxLength`, so anything past 2048 chars (`HUMOR_Q_MAX`, long enough for any stored url) is cut off, and half an emoji left at the cut is dropped.
+- `GET /:id` → Entry, or 404 (missing and someone else's look the same).
+- `POST /` `{ url, note?, title?, source?, trendMonth? }` → 201 Entry (`status: "pending"`). `url` goes through `httpUrlSchema` (http/https only) and is normalized before storing; the platform is derived server-side. A repeat of the same normalized URL → 409 `{ error, id }` with the existing entry's id.
+- `PATCH /:id` any of `note, title, source, trendMonth, status, summary, tags, analysis, watchedAt`; at least one. `url` is not editable (a body that names it is a 400). `tags`: ≤30, each trimmed to 1..40, case-insensitive repeats collapse to the first spelling. `analysis`: a JSON object or null, ≤64 KB serialized; lone UTF-16 surrogates are dropped first because jsonb rejects them (SHAN-578). `status: "watched"` without `watchedAt` stamps `now()` every time, as the contract and the public docs (`humor-api.ts` on the frontend) say, so a re-watch moves the stamp, and `updatedAt` with it. To keep or set a particular time, send `watchedAt`; it wins.
+- `DELETE /:id` → 204 (hard delete).
+
+Entry JSON: `{ id, url, platform, source, title, note, status, summary, tags, analysis, trendMonth, watchedAt, createdAt, updatedAt }`, timestamps as ISO strings.
+
+## Rules worth keeping
+
+- `updatedAt` moves only when a patched column actually changes (`stampIfAnyChanged`, the SHAN-763 rule). Patched values are compared through `sql.param(value, column)`: a bare JS array inside a `sql` template expands into a row constructor, which would break the `tags` comparison.
+- Column references stay inside functions (no module-scope `humorEntries.col`), so a partial `@/db/schema` mock elsewhere cannot break the import.
+- The table is `humor_entries` (migration `0056`). Unique `(user_id, url)`, index `(user_id, created_at desc)`.
+- The URL rules below are the contract's, exactly, and the frontend must give identical results: shaneFrontend `apps/shell/lib/api/humor.ts` is a line-for-line port of `url.ts` (`normalizeHumorUrl`, and `platformForUrl` as `detectHumorPlatform`), which the add form uses for its platform badge and its "Already in your bank" hint; the URL-normalization section of the docs page (`lib/docs/content/humor-api.ts`) describes the rules. Change them only together with the contract, that port and that docs page, and port `url.ts` rather than re-deriving it from prose: the id-charset, reserved-segment and path-encoding details below are what the prose leaves open. With comments stripped, the two copies differ only in that export name and where `HumorPlatform` is declared.
+
+## Canonical clip URL (v2)
+
+Goal: the same clip pasted from any share sheet, or collected from the Instagram saved-collection page, is stored as one url, so `(user_id, url)` dedupes it.
+
+- **Always:** trim; `new URL` (throws on a non-URL, routes.ts validates first); host lowercased with one leading `www.` stripped (unless that would leave no host: `www.` alone stays); credentials and `#fragment` dropped. The path is the parsed `pathname`, so a non-ASCII path comes back percent-encoded, and `|` and `^` in it are always encoded (`%7C`, `%5E`) because parsers disagree on them: Chrome encodes `|` and Bun does not, Node does not encode `^`. The add form sends the browser's `href`, an agent sends the raw link; both must store one spelling.
+- **Platform hosts** (after the `www.` strip): youtube `youtube.com`, `m.youtube.com`, `music.youtube.com`, `youtu.be`; instagram `instagram.com`, `m.instagram.com`; bilibili `bilibili.com`, `m.bilibili.com`, `b23.tv`; tiktok `tiktok.com`, `m.tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com`; x `x.com`, `twitter.com`, `mobile.twitter.com`, `mobile.x.com`. Anything else (`space.bilibili.com`, `youtube-nocookie.com`) is `other`. The table is a `Map`, so a host named `constructor` is `other`, not `Object`.
+- **Known platforms are always `https` with no port.** Query parameter names are matched exactly (decoded), a repeated parameter counts by its first non-empty value, and kept values are copied as written.
+- **youtube:** `youtu.be/<id>`, `/watch?v=<id>`, `/live/<id>`, `/embed/<id>` → `https://youtube.com/watch?v=<id>`; `/shorts/<id>` → `https://youtube.com/shorts/<id>`. Only `list` and `t` survive (`start` is `t`'s alias and renamed; `t` wins if both), in the order `v, list, t`. Ids must be `[A-Za-z0-9_-]+`, and `/embed/videoseries` (the playlist player) is not an id. Any other youtube path (channel, `@handle`, playlist, `/`, and every clip shape without a usable id) → `https://youtube.com` + path with all trailing slashes removed + `?list=` only. A `youtu.be` path that is not one id is read as a youtube.com path (`youtu.be/live/<id>` is the live rule), so that output normalizes to itself.
+- **instagram:** `/reel/<c>`, `/reels/<c>`, `/tv/<c>`, `/p/<c>`, each optionally behind one username segment (`/<user>/reel/<c>`, what the saved-collection page links) → `https://instagram.com/reel/<c>/` (reel, reels, tv) or `https://instagram.com/p/<c>/`, one trailing slash, no query. Shortcode `[A-Za-z0-9_-]+`. `share`, `stories` and `explore` (any case) are routes, not usernames: `/share/reel/<token>/` is a share link whose token is not the shortcode, so it stays as it is. Other paths → `https://instagram.com` + path, no query.
+- **tiktok:** `/@<user>/video/<id>` and `/@<user>/photo/<id>` on any tiktok host → `https://tiktok.com/@<user>/video|photo/<id>`, no query. `vm.`/`vt.` short links (exactly one path segment) keep their host: `https://vm.tiktok.com/<code>/`, one trailing slash, no query. Other paths on any tiktok host (incl. `m.tiktok.com/v/<id>.html`, `vm.tiktok.com/` with no code) → `https://tiktok.com` + path, no query.
+- **x:** `/<user>/status/<id>` with anything after the id cut (`/photo/1`, `/video/1`, `/analytics`) → `https://x.com/<user>/status/<id>`, no query. Other paths → `https://x.com` + path without trailing slashes, no query.
+- **bilibili:** `/video/<BV…|av…>` → `https://bilibili.com/video/<id>` (no trailing slash), keeping only `p` then `t` (so `spm_id_from`, `vd_source`, `share_*`, `bbid`, `ts`, `mid`, `buvid`, `unique_k`, `up_id`, `plat_id`, `from_spmid`, … all go). `b23.tv/<code>` → `https://b23.tv/<code>`, no query. Other paths → `https://bilibili.com` + path (`b23.tv` is not one of the hosts that become `bilibili.com`, so a `b23.tv` link with no code stays `https://b23.tv` + path), generic tracking params dropped.
+- **other:** original scheme, host, port and path; the query minus the generic tracking params `igsh`, `igshid`, `si`, `feature`, `spm_id_from`, `share_source`, `share_medium`, `vd_source`, `is_from_webapp`, `sender_device`, `fbclid`, `gclid`, `utm_*` (names compared case-insensitively); kept pairs in their original order and spelling, an emptied `?` removed.
+- **Missing or malformed id** (a clip shape with no usable id: `youtu.be/`, `/watch` without `v`, `/shorts/`, a `vm.`/`vt.`/`b23.tv` link with no code): the platform's own "other paths" rule, as the contract's catch-alls say, never a separate generic form. So known-platform output is always `https` with no port. Never throws.
+- Every output is a fixed point (`normalizeHumorUrl(normalizeHumorUrl(x)) === normalizeHumorUrl(x)`) and keeps its platform; the tests assert both. The one exception is a host with two leading `www.` labels: the contract strips one per pass, so `https://www.www.youtube.com/watch?v=X` (host `other`) is stored as `https://www.youtube.com/watch?v=X`, whose next pass gives `https://youtube.com/watch?v=X`. Stripping repeatedly would fix that but needs the contract changed. routes.ts derives `platform` from the stored url (`youtube` there), and the add form's badge does the same, so they agree even then.
+- **Known spec-level gaps, left as the contract says** (change only with the contract): `/attribution_link?u=...` and `//watch?v=` are "other youtube paths", so their video id is dropped; Bilibili `?p=1` is kept, so a first part with and without it are two rows; `/p/<c>/` and `/reel/<c>/` with the same shortcode are two rows.
+- No humor rows existed when v2 landed (the table had not shipped), so there was no re-normalization migration.
+
+## Tests
+
+`tests/modules/humor/` — `url.test.ts` (pure), `repo.test.ts` (mocked drizzle), `routes.test.ts` (mocked repo, real `requireScope`, faked `requireAuth` via `X-Test-User` / `X-Test-Scopes`).

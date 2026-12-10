@@ -229,6 +229,7 @@ const ALLOWED_SCOPES = [
   "knowledge:write",
   "trips:write",
   "practice:write",
+  "humor:write",
 ] as const;
 
 const mintTokenSchema = z.object({

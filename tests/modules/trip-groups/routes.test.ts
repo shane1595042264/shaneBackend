@@ -2057,7 +2057,7 @@ describe("DELETE /api/trip-groups/:slug/itinerary (SHAN-286 reset)", () => {
 });
 
 describe("PATs are rejected (SHAN-567)", () => {
-  const ALL_SCOPES = "entries:write,suggestions:write,comments:write,reactions:write,knowledge:write,practice:write,trips:write";
+  const ALL_SCOPES = "entries:write,suggestions:write,comments:write,reactions:write,knowledge:write,practice:write,trips:write,humor:write";
 
   it("403s a PAT on create, whatever its scopes", async () => {
     const res = await app.request("/api/trip-groups", {
