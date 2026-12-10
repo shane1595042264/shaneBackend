@@ -479,6 +479,16 @@ tripGroupsRoutes.put(
     if (isOwner && sentBase !== undefined) {
       const changedDays = computeChangedDays(sentBase, itinerary);
       const summaryChanged = sentBase?.summary !== itinerary.summary;
+      // SHAN-776: a Save with nothing edited would re-stamp the itinerary as
+      // generated just now and re-run the photo fill. Same rule as SHAN-745.
+      const storedNow = itinerarySchema.safeParse(group.itinerary);
+      if (changedDays.length === 0 && !summaryChanged && storedNow.success && group.itineraryGeneratedAt) {
+        return c.json({
+          itinerary: storedNow.data,
+          itineraryGeneratedAt: group.itineraryGeneratedAt.toISOString(),
+          unchanged: true,
+        });
+      }
       const result = await saveItineraryMerged(group.id, (stored) => {
         const current = itinerarySchema.safeParse(stored);
         return mergeSuggestedItinerary(
@@ -502,7 +512,10 @@ tripGroupsRoutes.put(
     }
 
     if (isOwner) {
-      const { itineraryGeneratedAt } = await saveItinerary(group.id, itinerary);
+      const { itineraryGeneratedAt, unchanged } = await saveItinerary(group.id, itinerary);
+      if (unchanged) {
+        return c.json({ itinerary, itineraryGeneratedAt: itineraryGeneratedAt.toISOString(), unchanged: true });
+      }
       await autoFillLocationPhotos(group.id, itinerary).catch(() => {});
       return c.json({ itinerary, itineraryGeneratedAt: itineraryGeneratedAt.toISOString() });
     }

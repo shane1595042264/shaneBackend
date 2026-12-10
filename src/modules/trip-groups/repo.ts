@@ -211,17 +211,28 @@ export async function getGroupDetail(slug: string): Promise<TripGroupDetail | nu
  * Persist a consolidated itinerary on the group (SHAN-272). Caller is
  * responsible for shape validation (consolidator zod schema) and the
  * owner-only authorization check.
+ *
+ * SHAN-776: an itinerary equal to the stored one keeps both stamps and
+ * reports `unchanged: true`. jsonb equality ignores key order, and it is
+ * decided inside the UPDATE, so there is no read-then-write window.
  */
 export async function saveItinerary(
   groupId: string,
   itinerary: unknown,
-): Promise<{ itineraryGeneratedAt: Date }> {
+): Promise<{ itineraryGeneratedAt: Date; unchanged: boolean }> {
   const now = new Date();
-  await db
+  const changed = sql`${tripGroups.itinerary} is distinct from ${JSON.stringify(itinerary)}::jsonb`;
+  const [row] = await db
     .update(tripGroups)
-    .set({ itinerary, itineraryGeneratedAt: now, updatedAt: now })
-    .where(eq(tripGroups.id, groupId));
-  return { itineraryGeneratedAt: now };
+    .set({
+      itinerary,
+      itineraryGeneratedAt: sql`case when ${changed} then ${now}::timestamptz else ${tripGroups.itineraryGeneratedAt} end`,
+      updatedAt: sql`case when ${changed} then ${now}::timestamptz else ${tripGroups.updatedAt} end`,
+    })
+    .where(eq(tripGroups.id, groupId))
+    .returning({ itineraryGeneratedAt: tripGroups.itineraryGeneratedAt });
+  const stamp = row?.itineraryGeneratedAt ?? now;
+  return { itineraryGeneratedAt: stamp, unchanged: stamp.getTime() !== now.getTime() };
 }
 
 /**

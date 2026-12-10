@@ -1077,6 +1077,21 @@ describe("PUT /api/trip-groups/:slug/itinerary (SHAN-276)", () => {
     expect(mockCreateSuggestion).not.toHaveBeenCalled();
   });
 
+  it("owner whole-itinerary save that changes nothing answers unchanged and skips the photo fill (SHAN-776)", async () => {
+    mockGetGroupBySlug.mockResolvedValue(groupRow);
+    mockSaveItinerary.mockResolvedValue({ itineraryGeneratedAt: new Date("2026-06-01T09:00:00Z"), unchanged: true });
+    const res = await app.request(`/api/trip-groups/${SLUG}/itinerary`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Test-User": USER_A },
+      body: JSON.stringify({ itinerary: ITIN }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.unchanged).toBe(true);
+    expect(body.itineraryGeneratedAt).toBe("2026-06-01T09:00:00.000Z");
+    expect(mockListPhotos).not.toHaveBeenCalled();
+  });
+
   it("member edit lands as a pending suggestion with computed changedDays", async () => {
     mockGetGroupBySlug.mockResolvedValue({ ...groupRow, itinerary: null });
     mockIsMember.mockResolvedValue(true);
@@ -1252,6 +1267,37 @@ describe("PUT /itinerary with a base merges instead of overwriting (SHAN-565)", 
       body: JSON.stringify({ itinerary: EDITED, base: LOADED }),
     });
     expect(res.status).toBe(409);
+  });
+
+  it("owner save that changes nothing from base writes nothing and keeps the stamp (SHAN-776)", async () => {
+    const generatedAt = new Date("2026-09-01T08:00:00Z");
+    mockGetGroupBySlug.mockResolvedValue({ ...groupRow, itinerary: STORED, itineraryGeneratedAt: generatedAt });
+    const res = await app.request(`/api/trip-groups/${SLUG}/itinerary`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Test-User": USER_A },
+      body: JSON.stringify({ itinerary: LOADED, base: LOADED }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.unchanged).toBe(true);
+    expect(body.itineraryGeneratedAt).toBe(generatedAt.toISOString());
+    // The stored itinerary, not the stale copy the tab sent.
+    expect(body.itinerary.summary).toBe("Trip, renamed.");
+    expect(mockSaveItineraryMerged).not.toHaveBeenCalled();
+    expect(mockSaveItinerary).not.toHaveBeenCalled();
+    expect(mockListPhotos).not.toHaveBeenCalled();
+  });
+
+  it("owner save matching base still merges when nothing is stored to answer with (SHAN-776)", async () => {
+    mockGetGroupBySlug.mockResolvedValue({ ...groupRow, itinerary: null, itineraryGeneratedAt: null });
+    mockSaveItineraryMerged.mockResolvedValue("invalid");
+    const res = await app.request(`/api/trip-groups/${SLUG}/itinerary`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Test-User": USER_A },
+      body: JSON.stringify({ itinerary: LOADED, base: LOADED }),
+    });
+    expect(res.status).toBe(409);
+    expect(mockSaveItineraryMerged).toHaveBeenCalled();
   });
 
   it("member suggestion records changedDays against the base, not the stored itinerary", async () => {
