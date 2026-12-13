@@ -2104,7 +2104,8 @@ export const humorEntries = pgTable(
 // agent visits each one, collects every clip and adds the new ones to
 // humor_entries through POST /api/humor, then writes its sync report back
 // here. The site never fetches a playlist itself. `url` is stored through
-// the same normalizeHumorUrl as entries, so (user_id, url) is the dedupe.
+// normalizePlaylistUrl (an entry's normalizeHumorUrl, then no trailing "/"
+// on the path), so (user_id, url) is the dedupe.
 // Deleting a playlist never deletes the entries it brought in.
 // ------------------------------------------------------------------
 export const humorPlaylists = pgTable(

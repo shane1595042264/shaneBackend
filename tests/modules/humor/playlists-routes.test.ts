@@ -65,7 +65,7 @@ const SYNCED = new Date("2026-12-13T08:00:00.000Z");
 const ROW = {
   id: ID,
   userId: "u1",
-  url: "https://instagram.com/someuser/saved/funny-ah-video/18012345678901234/",
+  url: "https://instagram.com/someuser/saved/funny-ah-video/18012345678901234",
   platform: "instagram",
   title: "Funny ah video",
   note: null,
@@ -221,7 +221,7 @@ describe("route order: /playlists is never captured by /:id", () => {
 });
 
 describe("POST /api/humor/playlists", () => {
-  it("201 with the playlist; stores the normalized url and the derived platform", async () => {
+  it("201 with the playlist; stores the normalized url (no trailing slash) and the derived platform", async () => {
     pl.create.mockResolvedValue({ playlist: ROW });
     const res = await post({
       url: "  https://www.instagram.com/someuser/saved/funny-ah-video/18012345678901234/?igsh=abc#top ",
@@ -232,7 +232,7 @@ describe("POST /api/humor/playlists", () => {
     expect(await res.json()).toMatchObject({ id: ID, url: ROW.url, platform: "instagram", title: "Funny ah video" });
     expect(pl.create).toHaveBeenCalledWith({
       userId: "u1",
-      url: "https://instagram.com/someuser/saved/funny-ah-video/18012345678901234/",
+      url: "https://instagram.com/someuser/saved/funny-ah-video/18012345678901234",
       platform: "instagram",
       title: "Funny ah video",
       note: null,
@@ -253,7 +253,14 @@ describe("POST /api/humor/playlists", () => {
       "https://space.bilibili.com/12345/favlist?fid=678&ftype=create",
       "other",
     ],
-  ])("normalizes a %s like a clip url", async (_label, raw, stored, platform) => {
+    [
+      "Bilibili favlist with a trailing slash (the query is kept as is)",
+      "https://space.bilibili.com/12345/favlist/?fid=678&spm_id_from=333.1007",
+      "https://space.bilibili.com/12345/favlist?fid=678",
+      "other",
+    ],
+    ["bare Instagram host", "https://www.instagram.com/", "https://instagram.com", "instagram"],
+  ])("normalizes a %s", async (_label, raw, stored, platform) => {
     pl.create.mockResolvedValue({ playlist: ROW });
     expect((await post({ url: raw })).status).toBe(201);
     expect(pl.create).toHaveBeenCalledWith({ userId: "u1", url: stored, platform, title: null, note: null });
@@ -272,6 +279,41 @@ describe("POST /api/humor/playlists", () => {
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/^Validation failed/);
     expect(pl.create).not.toHaveBeenCalled();
+  });
+
+  it("201 then 409: a saved collection pasted with and without its trailing slash is one playlist", async () => {
+    // A stand-in for the (user_id, url) unique key: the second create of a url
+    // already stored answers { duplicateId }, as playlists-repo does.
+    const stored = new Map<string, string>();
+    pl.create.mockImplementation(async (input: { url: string }) => {
+      const existing = stored.get(input.url);
+      if (existing !== undefined) return { duplicateId: existing };
+      stored.set(input.url, ID);
+      return { playlist: { ...ROW, url: input.url } };
+    });
+    const first = await post({
+      url: "https://www.instagram.com/douvleplus/saved/funny-ah-video/17906349777035052/?igsh=abc",
+    });
+    expect(first.status).toBe(201);
+    expect((await first.json()).url).toBe("https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052");
+    const second = await post({ url: "https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052" });
+    expect(second.status).toBe(409);
+    expect((await second.json()).id).toBe(ID);
+    expect([...stored.keys()]).toEqual(["https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052"]);
+  });
+
+  it("entries keep the clip contract: the same link posted as a clip keeps its trailing slash", async () => {
+    entries.create.mockResolvedValue({ entry: ENTRY_ROW });
+    const res = await send("POST", "", {
+      url: "https://www.instagram.com/douvleplus/saved/funny-ah-video/17906349777035052/?igsh=abc",
+    });
+    expect(res.status).toBe(201);
+    expect(entries.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052/",
+        platform: "instagram",
+      }),
+    );
   });
 
   it("409 with the existing playlist's id on a repeat of the same normalized url", async () => {

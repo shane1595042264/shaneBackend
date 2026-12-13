@@ -23,7 +23,7 @@ import {
   type HumorPlaylistPatch,
   type HumorPlaylistRow,
 } from "./playlists-repo";
-import { normalizeHumorUrl, platformForUrl } from "./url";
+import { normalizeHumorUrl, normalizePlaylistUrl, platformForUrl } from "./url";
 
 // Per-PAT 60s rolling write limit; JWT browser sessions bypass. Its own bucket
 // so a busy watcher agent cannot lock out the token's other writes.
@@ -60,16 +60,24 @@ const trendMonthSchema = z
   }, "YYYY-MM");
 
 // http(s) only (javascript:, data:, file: are 400s), then stored in its
-// normalized form so the same clip pasted twice is caught by the unique key.
-// Normalizing can percent-encode a non-ASCII path, so the cap is re-checked.
-const urlSchema = httpUrlSchema.transform((raw, ctx) => {
-  const url = normalizeHumorUrl(raw);
-  if (url.length > HUMOR_URL_MAX) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "URL too long" });
-    return z.NEVER;
-  }
-  return url;
-});
+// normalized form so the same clip (or playlist) pasted twice is caught by the
+// unique key. Normalizing can percent-encode a non-ASCII path, so the cap is
+// re-checked.
+function normalizedUrlSchema(normalize: (raw: string) => string) {
+  return httpUrlSchema.transform((raw, ctx) => {
+    const url = normalize(raw);
+    if (url.length > HUMOR_URL_MAX) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "URL too long" });
+      return z.NEVER;
+    }
+    return url;
+  });
+}
+
+const urlSchema = normalizedUrlSchema(normalizeHumorUrl);
+// A playlist drops the path's trailing slashes too (url.ts), so one list
+// pasted with and without them is one row.
+const playlistUrlSchema = normalizedUrlSchema(normalizePlaylistUrl);
 
 // Each tag trimmed to 1..40 chars; repeats differing only by case collapse to
 // the first spelling.
@@ -180,10 +188,11 @@ export const humorPatchBody = z
     { message: "At least one field is required" },
   );
 
-// Playlists: the url goes through the same urlSchema (httpUrlSchema, then
-// normalizeHumorUrl) as a clip, and title/note take the entry limits.
+// Playlists: the url goes through httpUrlSchema, then normalizePlaylistUrl
+// (a clip's normalizeHumorUrl plus no trailing "/" on the path), and
+// title/note take the entry limits.
 export const humorPlaylistCreateBody = z.object({
-  url: urlSchema,
+  url: playlistUrlSchema,
   title: trimmedNullish(HUMOR_TITLE_MAX),
   note: trimmedNullish(HUMOR_NOTE_MAX),
 });

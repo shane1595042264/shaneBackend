@@ -9,7 +9,8 @@
  * aliases. `normalizeHumorUrl` rewrites a known platform's link to one https
  * form that keeps only what picks the clip, so the (user_id, url) unique
  * constraint on humor_entries does the dedupe. A link on any other host only
- * loses the generic tracking parameters.
+ * loses the generic tracking parameters. A playlist link is stored through
+ * `normalizePlaylistUrl`: the same, plus no trailing "/" on the path.
  *
  * The frontend must give identical results (shaneFrontend
  * apps/shell/lib/api/humor.ts is a line-for-line port); port changes, do not
@@ -271,6 +272,45 @@ export function normalizeHumorUrl(raw: string): string {
     return `${url.protocol}//${host}${port}${path}${genericQuery(params)}`;
   }
   return platformForm(platform, host, path, params);
+}
+
+/**
+ * The stored form of a playlist link: normalizeHumorUrl, then every trailing
+ * "/" of the path removed. The query is never touched, and neither is the
+ * "//" or the host: only slashes after the host go, so "https://instagram.com/"
+ * becomes "https://instagram.com" and a lone "www." host stays.
+ *
+ * The clip contract keeps the trailing slash on most "other paths" (an
+ * Instagram saved collection, a TikTok or Bilibili page, any other host),
+ * which for a playlist meant the same list pasted from two share sheets
+ * (`.../17906349777035052/?igsh=x` and `.../17906349777035052`) was two rows.
+ * Clips keep normalizeHumorUrl exactly.
+ *
+ * Every output is a fixed point and keeps normalizeHumorUrl's platform (the
+ * host is not touched), with normalizeHumorUrl's one exception: a host with
+ * two leading "www." labels loses one per pass. Never throws: a string
+ * `new URL` rejects (which normalizeHumorUrl throws on) comes back trimmed and
+ * otherwise as given, still a fixed point. routes.ts validates first, so the
+ * route never stores one.
+ */
+export function normalizePlaylistUrl(raw: string): string {
+  let url: string;
+  try {
+    url = normalizeHumorUrl(raw);
+  } catch {
+    return raw.trim();
+  }
+  // normalizeHumorUrl always gives `<scheme>//<host>[:<port>]<path>[?<query>]`
+  // with no "#fragment". The host and port hold no "/" or "?", and a "?" in
+  // the path is always percent-encoded, so the first "?" starts the query and
+  // the first "/" after the "//" starts the path.
+  const queryAt = url.indexOf("?");
+  const head = queryAt === -1 ? url : url.slice(0, queryAt);
+  const query = queryAt === -1 ? "" : url.slice(queryAt);
+  const authorityAt = head.indexOf("//");
+  const pathAt = authorityAt === -1 ? -1 : head.indexOf("/", authorityAt + 2);
+  if (pathAt === -1) return url;
+  return `${head.slice(0, pathAt)}${trimTrailingSlashes(head.slice(pathAt))}${query}`;
 }
 
 /** The platform a link is from, by host. Anything unlisted is "other". */

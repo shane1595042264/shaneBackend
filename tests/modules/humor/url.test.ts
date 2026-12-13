@@ -1,5 +1,50 @@
 import { describe, it, expect } from "vitest";
-import { normalizeHumorUrl, platformForUrl } from "@/modules/humor/url";
+import { normalizeHumorUrl, normalizePlaylistUrl, platformForUrl } from "@/modules/humor/url";
+
+// Every rule's shapes, edge cases included; the stability checks of both
+// normalizers run over it.
+const CORPUS = [
+  "https://www.instagram.com/donovan_quinn55/reel/DWKKwwiD0Rr/",
+  "https://instagram.com/reels/DWKKwwiD0Rr",
+  "https://www.instagram.com/p/C1x2y3/?img_index=1",
+  "https://www.instagram.com/explore/tags/笑/",
+  "https://youtu.be/dQw4w9WgXcQ?si=x&t=30&list=PL1",
+  "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ&pp=ygU",
+  "https://www.youtube.com/shorts/abc123?feature=share&t=4",
+  "https://www.youtube.com/@h/",
+  "https://www.youtube.com/",
+  "https://youtu.be/",
+  "https://youtu.be/?list=PL1&t=3",
+  "https://youtu.be/abc&x=1",
+  "https://youtu.be/live/abcDEF?t=3",
+  "https://youtu.be/shorts/abc?t=3&list=L",
+  "https://youtu.be/embed/abc?start=9",
+  "https://www.youtube.com/watch?feature=share&pp=ygU",
+  "https://www.youtube.com/watch?v=&list=PLx",
+  "https://www.youtube.com/watch/abc?v=dQw4w9WgXcQ&list=L",
+  "https://www.youtube.com/shorts/",
+  "https://www.youtube.com/embed/videoseries?list=PLx",
+  "https://www.instagram.com/share/reel/BAxyz123AbC/",
+  "https://www.instagram.com/reel/AB^CD/",
+  "https://x.com/someone/status/123/photo/1?s=20&t=Ab",
+  "https://mobile.twitter.com/someone/",
+  "https://www.tiktok.com/@kid/video/7300000000000000000?_r=1",
+  "https://vt.tiktok.com/ZSabc123",
+  "https://vm.tiktok.com/?_r=1",
+  "https://vt.tiktok.com/a/b?_r=1",
+  "https://vm.tiktok.com/@kid/video/7300000000000000000",
+  "https://m.tiktok.com/v/7300000000000000000.html",
+  "https://m.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web&bbid=Z&ts=1",
+  "https://b23.tv/AbCdEf?share_medium=android",
+  "https://b23.tv/?x=1",
+  "https://m.bilibili.com/bangumi/play/ep123?from_spmid=y",
+  "http://example.com/a/?utm_source=x&id=3#top",
+  "http://localhost:3000/clip?id=1",
+  "https://example.com/clips/笑/",
+  "https://example.com/^caret|pipe`tick{brace}",
+  "https://www./",
+  "http://www.:8080/x",
+];
 
 describe("platformForUrl", () => {
   it.each([
@@ -392,55 +437,131 @@ describe("normalizeHumorUrl: other hosts", () => {
 });
 
 describe("normalizeHumorUrl: stability", () => {
-  const inputs = [
-    "https://www.instagram.com/donovan_quinn55/reel/DWKKwwiD0Rr/",
-    "https://instagram.com/reels/DWKKwwiD0Rr",
-    "https://www.instagram.com/p/C1x2y3/?img_index=1",
-    "https://www.instagram.com/explore/tags/笑/",
-    "https://youtu.be/dQw4w9WgXcQ?si=x&t=30&list=PL1",
-    "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ&pp=ygU",
-    "https://www.youtube.com/shorts/abc123?feature=share&t=4",
-    "https://www.youtube.com/@h/",
-    "https://www.youtube.com/",
-    "https://youtu.be/",
-    "https://youtu.be/?list=PL1&t=3",
-    "https://youtu.be/abc&x=1",
-    "https://youtu.be/live/abcDEF?t=3",
-    "https://youtu.be/shorts/abc?t=3&list=L",
-    "https://youtu.be/embed/abc?start=9",
-    "https://www.youtube.com/watch?feature=share&pp=ygU",
-    "https://www.youtube.com/watch?v=&list=PLx",
-    "https://www.youtube.com/watch/abc?v=dQw4w9WgXcQ&list=L",
-    "https://www.youtube.com/shorts/",
-    "https://www.youtube.com/embed/videoseries?list=PLx",
-    "https://www.instagram.com/share/reel/BAxyz123AbC/",
-    "https://www.instagram.com/reel/AB^CD/",
-    "https://x.com/someone/status/123/photo/1?s=20&t=Ab",
-    "https://mobile.twitter.com/someone/",
-    "https://www.tiktok.com/@kid/video/7300000000000000000?_r=1",
-    "https://vt.tiktok.com/ZSabc123",
-    "https://vm.tiktok.com/?_r=1",
-    "https://vt.tiktok.com/a/b?_r=1",
-    "https://vm.tiktok.com/@kid/video/7300000000000000000",
-    "https://m.tiktok.com/v/7300000000000000000.html",
-    "https://m.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web&bbid=Z&ts=1",
-    "https://b23.tv/AbCdEf?share_medium=android",
-    "https://b23.tv/?x=1",
-    "https://m.bilibili.com/bangumi/play/ep123?from_spmid=y",
-    "http://example.com/a/?utm_source=x&id=3#top",
-    "http://localhost:3000/clip?id=1",
-    "https://example.com/clips/笑/",
-    "https://example.com/^caret|pipe`tick{brace}",
-    "https://www./",
-    "http://www.:8080/x",
-  ];
 
-  it.each(inputs)("is idempotent: %s", (input) => {
+  it.each(CORPUS)("is idempotent: %s", (input) => {
     const once = normalizeHumorUrl(input);
     expect(normalizeHumorUrl(once)).toBe(once);
   });
 
-  it.each(inputs)("keeps the platform: %s", (input) => {
+  it.each(CORPUS)("keeps the platform: %s", (input) => {
     expect(platformForUrl(normalizeHumorUrl(input))).toBe(platformForUrl(input));
+  });
+});
+
+describe("normalizePlaylistUrl", () => {
+  const SAVED = "https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052";
+
+  it("stores an Instagram saved collection pasted with and without the trailing slash as one url", () => {
+    const spellings = [
+      "https://www.instagram.com/douvleplus/saved/funny-ah-video/17906349777035052/?igsh=abc",
+      "https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052",
+      "https://instagram.com/douvleplus/saved/funny-ah-video/17906349777035052/",
+      "https://m.instagram.com/douvleplus/saved/funny-ah-video/17906349777035052//#top",
+    ];
+    expect(new Set(spellings.map(normalizePlaylistUrl))).toEqual(new Set([SAVED]));
+  });
+
+  it("leaves the clip contract alone: normalizeHumorUrl still keeps that slash", () => {
+    expect(normalizeHumorUrl(`${SAVED}/?igsh=abc`)).toBe(`${SAVED}/`);
+    expect(normalizeHumorUrl(SAVED)).toBe(SAVED);
+  });
+
+  it.each([
+    [`${SAVED}/`, SAVED],
+    ["https://instagram.com/", "https://instagram.com"],
+    ["https://www.instagram.com", "https://instagram.com"],
+    ["https://youtube.com/playlist?list=PL1", "https://youtube.com/playlist?list=PL1"],
+    ["https://www.youtube.com/playlist/?list=PL1&si=x", "https://youtube.com/playlist?list=PL1"],
+    ["https://space.bilibili.com/1/favlist/?fid=2", "https://space.bilibili.com/1/favlist?fid=2"],
+    ["https://space.bilibili.com/1/favlist?fid=2&spm_id_from=x", "https://space.bilibili.com/1/favlist?fid=2"],
+    [
+      "https://www.tiktok.com/@kid/collection/funny-7300000000000000000/?is_from_webapp=1",
+      "https://tiktok.com/@kid/collection/funny-7300000000000000000",
+    ],
+    ["https://m.bilibili.com/medialist/detail/ml123/?spm_id_from=x", "https://bilibili.com/medialist/detail/ml123"],
+    ["https://x.com/i/lists/123/", "https://x.com/i/lists/123"],
+    ["http://localhost:3000/lists/7/?id=1&utm_source=x", "http://localhost:3000/lists/7?id=1"],
+    ["https://example.com/a//", "https://example.com/a"],
+    ["https://example.com//", "https://example.com"],
+    ["https://example.com/?a=1", "https://example.com?a=1"],
+    // a clip link registered as a playlist loses its slash too
+    ["https://www.instagram.com/reel/DWKKwwiD0Rr/", "https://instagram.com/reel/DWKKwwiD0Rr"],
+    ["https://vm.tiktok.com/ZMabc123/", "https://vm.tiktok.com/ZMabc123"],
+    // the catch-alls that end on the bare host
+    ["https://vm.tiktok.com/?_r=1", "https://tiktok.com"],
+    ["https://b23.tv/?x=1", "https://b23.tv?x=1"],
+  ])("%s -> %s", (input, expected) => {
+    expect(normalizePlaylistUrl(input)).toBe(expected);
+  });
+
+  it("never touches the query, slashes in it included", () => {
+    expect(normalizePlaylistUrl("https://example.com/list/?next=/a/b/")).toBe("https://example.com/list?next=/a/b/");
+    expect(normalizePlaylistUrl("https://example.com/?path=/")).toBe("https://example.com?path=/");
+    expect(normalizePlaylistUrl("https://example.com/l?a=1&b=/")).toBe("https://example.com/l?a=1&b=/");
+  });
+
+  it("strips only after the host: https:// and a lone www. host stay", () => {
+    expect(normalizePlaylistUrl("https://www./")).toBe("https://www.");
+    expect(normalizePlaylistUrl("http://WWW.:8080/?si=1")).toBe("http://www.:8080");
+    expect(normalizePlaylistUrl("http://www.:8080/x/")).toBe("http://www.:8080/x");
+    expect(platformForUrl(normalizePlaylistUrl("https://www./"))).toBe("other");
+    expect(normalizePlaylistUrl("http://[::1]:3000/a/")).toBe("http://[::1]:3000/a");
+  });
+
+  it("inherits normalizeHumorUrl's one exception: a second leading www. goes on the next pass", () => {
+    const once = normalizePlaylistUrl("https://www.www.instagram.com/a/saved/b/1/");
+    expect(once).toBe("https://www.instagram.com/a/saved/b/1");
+    expect(normalizePlaylistUrl(once)).toBe("https://instagram.com/a/saved/b/1");
+    // routes.ts stores the platform of the stored url
+    expect(platformForUrl(once)).toBe("instagram");
+  });
+
+  const inputs = [
+    ...CORPUS,
+    `${SAVED}/?igsh=abc`,
+    "https://instagram.com/",
+    "https://space.bilibili.com/1/favlist/?fid=2",
+    "https://example.com/list/?next=/a/b/",
+    "https://example.com//",
+    "http://[::1]:3000/a/",
+  ];
+
+  it.each(["", "   ", "not a url", "  instagram.com/a/saved/b/1/  ", "https://", "http://a b/"])(
+    "never throws on what new URL rejects, and hands it back trimmed as a fixed point: %j",
+    (input) => {
+      expect(() => normalizeHumorUrl(input)).toThrow();
+      const once = normalizePlaylistUrl(input);
+      expect(once).toBe(input.trim());
+      expect(normalizePlaylistUrl(once)).toBe(once);
+    },
+  );
+
+  it.each(inputs)("never throws, and gives a url that parses: %s", (input) => {
+    expect(() => normalizePlaylistUrl(input)).not.toThrow();
+    expect(() => new URL(normalizePlaylistUrl(input))).not.toThrow();
+  });
+
+  it.each(inputs)("is idempotent: %s", (input) => {
+    const once = normalizePlaylistUrl(input);
+    expect(normalizePlaylistUrl(once)).toBe(once);
+  });
+
+  it.each(inputs)("gives the platform normalizeHumorUrl gives: %s", (input) => {
+    expect(platformForUrl(normalizePlaylistUrl(input))).toBe(platformForUrl(normalizeHumorUrl(input)));
+  });
+
+  it.each(inputs)("only removes trailing slashes from normalizeHumorUrl's path: %s", (input) => {
+    const clip = normalizeHumorUrl(input);
+    const playlist = normalizePlaylistUrl(input);
+    const split = (u: string) => {
+      const q = u.indexOf("?");
+      return q === -1 ? [u, ""] : [u.slice(0, q), u.slice(q)];
+    };
+    const [clipHead, clipQuery] = split(clip);
+    const [playlistHead, playlistQuery] = split(playlist);
+    expect(playlistQuery).toBe(clipQuery);
+    expect(clipHead.startsWith(playlistHead)).toBe(true);
+    expect(clipHead.slice(playlistHead.length)).toMatch(/^\/*$/);
+    expect(playlistHead.endsWith("/")).toBe(false);
   });
 });

@@ -38,12 +38,13 @@ export type CreateHumorPlaylistResult =
   | { playlist: HumorPlaylistRow; duplicateId?: undefined }
   | { playlist?: undefined; duplicateId: string };
 
-// Register a playlist. `url` must already be normalized (the same
-// normalizeHumorUrl as entries): the (user_id, url) unique constraint is the
-// dedupe, so a second registration of the same playlist comes back as
-// { duplicateId } rather than a 500 or a second row. ON CONFLICT DO NOTHING
-// keeps the race inside Postgres; if the conflicting row is deleted between
-// the insert and the lookup, the insert is tried once more (as entries do).
+// Register a playlist. `url` must already be normalized (normalizePlaylistUrl,
+// an entry's normalizeHumorUrl plus no trailing "/" on the path): the
+// (user_id, url) unique constraint is the dedupe, so a second registration of
+// the same playlist comes back as { duplicateId } rather than a 500 or a
+// second row. ON CONFLICT DO NOTHING keeps the race inside Postgres; if the
+// conflicting row is deleted between the insert and the lookup, the insert is
+// tried once more (as entries do).
 export async function createHumorPlaylist(input: {
   userId: string;
   url: string;
