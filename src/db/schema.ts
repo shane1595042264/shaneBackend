@@ -10,6 +10,7 @@ import {
   integer,
   serial,
   unique,
+  uniqueIndex,
   index,
   foreignKey,
   customType,
@@ -17,6 +18,7 @@ import {
   real,
   primaryKey,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // Custom pgvector column type
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -2092,5 +2094,32 @@ export const humorEntries = pgTable(
   (t) => [
     unique("humor_entries_user_url_unique").on(t.userId, t.url),
     index("humor_entries_user_created_idx").on(t.userId, t.createdAt.desc()),
+  ],
+);
+
+// ------------------------------------------------------------------
+// wheel_templates — "Spin Wheel" element: saved wheels of options
+// (e.g. "Weekly dinner", the dishes proposed for the week) that can be
+// loaded and spun again. The spin itself happens in the browser; only the
+// wheel is stored. Names are unique per user ignoring case, so saving
+// "Weekly dinner" twice is a 409 that names the existing template.
+// ------------------------------------------------------------------
+export const wheelTemplates = pgTable(
+  "wheel_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    // The wheel's slices in order; repeats are allowed (a repeat is a
+    // heavier slice). Bounds are enforced in modules/wheels/routes.ts.
+    entries: text("entries").array().notNull().default([]),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("wheel_templates_user_name_lower_idx").on(t.userId, sql`lower(${t.name})`),
+    index("wheel_templates_user_updated_idx").on(t.userId, t.updatedAt.desc()),
   ],
 );
