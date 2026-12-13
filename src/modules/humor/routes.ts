@@ -15,6 +15,14 @@ import {
   type HumorEntryRow,
   type HumorPatch,
 } from "./repo";
+import {
+  createHumorPlaylist,
+  deleteHumorPlaylist,
+  listHumorPlaylists,
+  updateHumorPlaylist,
+  type HumorPlaylistPatch,
+  type HumorPlaylistRow,
+} from "./playlists-repo";
 import { normalizeHumorUrl, platformForUrl } from "./url";
 
 // Per-PAT 60s rolling write limit; JWT browser sessions bypass. Its own bucket
@@ -33,6 +41,11 @@ export const HUMOR_TAG_MAX = 40;
 export const HUMOR_ANALYSIS_MAX_BYTES = 64 * 1024;
 // Long enough to paste any stored link into the search box and find it.
 export const HUMOR_Q_MAX = HUMOR_URL_MAX;
+// GET /playlists returns the whole list in one page, capped here.
+export const HUMOR_PLAYLISTS_LIST_MAX = 200;
+export const HUMOR_SYNC_ERROR_MAX = 1000;
+// Postgres `integer` tops out here; a bigger itemCount must be a 400, not a 500.
+const PG_INT_MAX = 2_147_483_647;
 
 const sourceSchema = z.enum(["bank", "research"]);
 const statusSchema = z.enum(["pending", "watched", "failed"]);
@@ -167,8 +180,68 @@ export const humorPatchBody = z
     { message: "At least one field is required" },
   );
 
+// Playlists: the url goes through the same urlSchema (httpUrlSchema, then
+// normalizeHumorUrl) as a clip, and title/note take the entry limits.
+export const humorPlaylistCreateBody = z.object({
+  url: urlSchema,
+  title: trimmedNullish(HUMOR_TITLE_MAX),
+  note: trimmedNullish(HUMOR_NOTE_MAX),
+});
+
+const syncStatusSchema = z.enum(["ok", "failed"]);
+
+// Shane edits title/note; the sync agent writes the last-sync report. Strict,
+// so a misspelled key is a 400 instead of a silently dropped report.
+export const humorPlaylistPatchBody = z
+  .object({
+    // Declared only so a PATCH that tries to change it is refused by name.
+    url: z.unknown().optional(),
+    title: trimmedNullish(HUMOR_TITLE_MAX),
+    note: trimmedNullish(HUMOR_NOTE_MAX),
+    lastSyncedAt: z
+      .string()
+      .datetime({ offset: true })
+      .transform((s) => new Date(s))
+      .nullable()
+      .optional(),
+    lastSyncStatus: syncStatusSchema.nullable().optional(),
+    lastSyncError: trimmedNullish(HUMOR_SYNC_ERROR_MAX),
+    itemCount: z.number().int().min(0).max(PG_INT_MAX).nullable().optional(),
+  })
+  .strict()
+  .refine((b) => b.url === undefined, {
+    message: "url is not editable; delete the playlist and add it again",
+    path: ["url"],
+  })
+  .refine(
+    (b) =>
+      b.title !== undefined ||
+      b.note !== undefined ||
+      b.lastSyncedAt !== undefined ||
+      b.lastSyncStatus !== undefined ||
+      b.lastSyncError !== undefined ||
+      b.itemCount !== undefined,
+    { message: "At least one field is required" },
+  );
+
 function iso(d: Date | string | null | undefined): string | null {
   return d == null ? null : new Date(d).toISOString();
+}
+
+export function serializeHumorPlaylist(row: HumorPlaylistRow) {
+  return {
+    id: row.id,
+    url: row.url,
+    platform: row.platform,
+    title: row.title ?? null,
+    note: row.note ?? null,
+    lastSyncedAt: iso(row.lastSyncedAt),
+    lastSyncStatus: row.lastSyncStatus ?? null,
+    lastSyncError: row.lastSyncError ?? null,
+    itemCount: row.itemCount ?? null,
+    createdAt: iso(row.createdAt),
+    updatedAt: iso(row.updatedAt),
+  };
 }
 
 export function serializeHumorEntry(row: HumorEntryRow) {
@@ -210,6 +283,76 @@ humorRoutes.get(
     return c.json({ entries: rows.map(serializeHumorEntry), nextCursor });
   },
 );
+
+// ---- Playlists -----------------------------------------------------------
+// Registered BEFORE every `/:id` route, and they must stay there: Hono runs
+// matching routes in registration order, and `GET /:id` matches
+// `/playlists` too (its uuid check would answer 400 before this handler ran).
+// The site only stores playlists and the agent's sync report; the agent
+// fetches each playlist itself and adds the new clips through POST /.
+
+humorRoutes.get("/playlists", requireAuth, requireScope("humor:write"), async (c) => {
+  const userId = c.get("userId") as string;
+  const rows = await listHumorPlaylists(userId, HUMOR_PLAYLISTS_LIST_MAX);
+  return c.json({ playlists: rows.map(serializeHumorPlaylist) });
+});
+
+humorRoutes.post(
+  "/playlists",
+  requireAuth,
+  requireScope("humor:write"),
+  humorWriteLimit,
+  zValidator("json", humorPlaylistCreateBody),
+  async (c) => {
+    const userId = c.get("userId") as string;
+    const body = c.req.valid("json");
+    const result = await createHumorPlaylist({
+      userId,
+      url: body.url,
+      platform: platformForUrl(body.url),
+      title: body.title ?? null,
+      note: body.note ?? null,
+    });
+    if (result.duplicateId !== undefined) {
+      return c.json({ error: "This playlist is already added", id: result.duplicateId }, 409);
+    }
+    return c.json(serializeHumorPlaylist(result.playlist), 201);
+  },
+);
+
+humorRoutes.patch(
+  "/playlists/:id",
+  requireAuth,
+  requireScope("humor:write"),
+  humorWriteLimit,
+  zValidator("param", idParam),
+  zValidator("json", humorPlaylistPatchBody),
+  async (c) => {
+    const userId = c.get("userId") as string;
+    const { id } = c.req.valid("param");
+    const { url: _url, ...fields } = c.req.valid("json");
+    const patch: HumorPlaylistPatch = fields;
+    const row = await updateHumorPlaylist(id, userId, patch);
+    if (!row) return c.json({ error: "Not found" }, 404);
+    return c.json(serializeHumorPlaylist(row));
+  },
+);
+
+humorRoutes.delete(
+  "/playlists/:id",
+  requireAuth,
+  requireScope("humor:write"),
+  humorWriteLimit,
+  zValidator("param", idParam),
+  async (c) => {
+    const userId = c.get("userId") as string;
+    const { id } = c.req.valid("param");
+    const ok = await deleteHumorPlaylist(id, userId);
+    return ok ? c.body(null, 204) : c.json({ error: "Not found" }, 404);
+  },
+);
+
+// ---- Entries by id -------------------------------------------------------
 
 humorRoutes.get(
   "/:id",

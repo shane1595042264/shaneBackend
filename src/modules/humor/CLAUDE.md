@@ -2,11 +2,14 @@
 
 Shane's private joke bank (the Humor element, `/humor` on the frontend). He pastes links to clips that made him laugh (YouTube, Instagram reels, Bilibili, TikTok, X). A local agent pipeline downloads and watches each clip and writes `status`/`summary`/`tags`/`analysis` back through `PATCH` with a PAT. Research agents add trending memes with `source: "research"` and a `trendMonth`. Entries stay until Shane deletes them.
 
+Shane can also register a **playlist** (an Instagram saved collection, a YouTube playlist, a TikTok collection, a Bilibili favlist, any link) once instead of adding its clips one by one. The local sync agent visits each playlist, collects every clip in it, adds the new ones through the ordinary `POST /api/humor` (a 409 there just means "already in the bank"), then writes its sync report back with `PATCH /api/humor/playlists/:id`. The site only stores playlists and that report; it never fetches a playlist itself.
+
 ## Files
 
 - `url.ts` — pure functions, the contract's CANONICAL CLIP URL v2 (rules below). `platformForUrl` maps the host to a platform from a fixed host table; `normalizeHumorUrl` is the one stored spelling of a clip.
 - `repo.ts` — Drizzle queries, every one scoped by `userId`. Create uses `ON CONFLICT (user_id, url) DO NOTHING` and then looks the existing row up, so a duplicate paste is a `{ duplicateId }` result (409 in the route), never a 500 or a second row.
-- `routes.ts` — the API, mounted at `/api/humor`.
+- `playlists-repo.ts` — the same shape for `humor_playlists`: owner-scoped list/create/update/delete, create through `ON CONFLICT (user_id, url) DO NOTHING` + lookup (`{ duplicateId }`), update through `stampIfAnyChanged`.
+- `routes.ts` — the API, mounted at `/api/humor`, playlists included (one router, so the playlist routes share the url schema, the entry limits and the `humorWriteLimit` instance).
 
 ## API (fixed contract, the frontend consumes it as-is)
 
@@ -20,11 +23,24 @@ Every route, reads included: `requireAuth` + `requireScope("humor:write")`. Brow
 
 Entry JSON: `{ id, url, platform, source, title, note, status, summary, tags, analysis, trendMonth, watchedAt, createdAt, updatedAt }`, timestamps as ISO strings.
 
+### Playlists (same auth: `requireAuth` + `requireScope("humor:write")`, JWTs bypass; writes take the same `humor-write` bucket as entry writes, so 60/min per PAT counts both)
+
+- `GET /playlists` → `{ playlists }`, newest first by `(created_at, id)`, at most 200 (`HUMOR_PLAYLISTS_LIST_MAX`); no paging and no query params (any are ignored).
+- `POST /playlists` `{ url, title?, note? }` → 201 Playlist. `url` goes through the entries' `urlSchema` (`httpUrlSchema`, then `normalizeHumorUrl`, 2048 cap re-checked); `platform` is `platformForUrl` of the stored url. `title` ≤ 300 and `note` ≤ 2000 (the entry limits, trimmed, blank → null). A repeat of the same normalized url → 409 `{ error, id }` with the existing playlist's id. Unknown keys are dropped, as on entry POST.
+- `PATCH /playlists/:id` any of `title, note, lastSyncedAt (ISO with offset | null), lastSyncStatus ('ok' | 'failed' | null), lastSyncError (≤ 1000, trimmed, blank → null), itemCount (integer 0..2147483647 | null)`; at least one. The body is `.strict()`: any other key (`platform`, a misspelling) is a 400, and `url` is a 400 that names it. Missing and someone else's → 404. `updatedAt` moves only when a patched column actually changes (`stampIfAnyChanged`).
+- `DELETE /playlists/:id` → 204, 404 when missing. Deletes the playlist row only; the entries a sync added have no link back and stay.
+
+Playlist JSON: `{ id, url, platform, title, note, lastSyncedAt, lastSyncStatus, lastSyncError, itemCount, createdAt, updatedAt }`, timestamps as ISO strings.
+
+Sync flow (the agent's side, documented on the docs page): `GET /playlists`; for each, open the url, collect every clip link, `POST /` each one (201 new, 409 already there, both fine), then `PATCH /playlists/:id` with `{ lastSyncedAt: now, lastSyncStatus: "ok", lastSyncError: null, itemCount: <clips seen> }`, or on failure `{ lastSyncedAt: now, lastSyncStatus: "failed", lastSyncError: "<why>" }` (leave `itemCount` as it was). Nothing couples the four fields server-side; the agent sends them together. Every write the limiter sees counts against the one `humor-write` bucket (60 per PAT per minute, playlist and entry writes together), a 409 included, because the limiter runs before the handler. So the agent reads the bank first (`GET /`, all pages) and POSTs only links it does not already hold, paces itself, and on a 429 waits `Retry-After` and retries the same write; otherwise a playlist over ~60 clips loses its tail and its sync report on every sync.
+
 ## Rules worth keeping
 
 - `updatedAt` moves only when a patched column actually changes (`stampIfAnyChanged`, the SHAN-763 rule). Patched values are compared through `sql.param(value, column)`: a bare JS array inside a `sql` template expands into a row constructor, which would break the `tags` comparison.
 - Column references stay inside functions (no module-scope `humorEntries.col`), so a partial `@/db/schema` mock elsewhere cannot break the import.
 - The table is `humor_entries` (migration `0056`). Unique `(user_id, url)`, index `(user_id, created_at desc)`.
+- Playlists live in `humor_playlists` (migration `0058`), the same id/user_id/created_at/updated_at columns, FK (`on delete cascade`) and indexes as `humor_entries`: unique `(user_id, url)`, index `(user_id, created_at desc)`. `last_sync_status` is free text in the table; `'ok' | 'failed'` is enforced by the zod schema.
+- **Route order:** the `/playlists` routes are registered before every `/:id` route and must stay there. Hono runs matching routes in registration order and `GET /:id` matches `/playlists`, so registered after it the list would be a 400 from the uuid check. `playlists-routes.test.ts` fails if the order flips.
 - The URL rules below are the contract's, exactly, and the frontend must give identical results: shaneFrontend `apps/shell/lib/api/humor.ts` is a line-for-line port of `url.ts` (`normalizeHumorUrl`, and `platformForUrl` as `detectHumorPlatform`), which the add form uses for its platform badge and its "Already in your bank" hint; the URL-normalization section of the docs page (`lib/docs/content/humor-api.ts`) describes the rules. Change them only together with the contract, that port and that docs page, and port `url.ts` rather than re-deriving it from prose: the id-charset, reserved-segment and path-encoding details below are what the prose leaves open. With comments stripped, the two copies differ only in that export name and where `HumorPlatform` is declared.
 
 ## Canonical clip URL (v2)
@@ -47,4 +63,4 @@ Goal: the same clip pasted from any share sheet, or collected from the Instagram
 
 ## Tests
 
-`tests/modules/humor/` — `url.test.ts` (pure), `repo.test.ts` (mocked drizzle), `routes.test.ts` (mocked repo, real `requireScope`, faked `requireAuth` via `X-Test-User` / `X-Test-Scopes`).
+`tests/modules/humor/` — `url.test.ts` (pure), `repo.test.ts` and `playlists-repo.test.ts` (mocked drizzle), `repo-sql.test.ts` (both repos compiled by a real drizzle whose client only records SQL), `routes.test.ts` and `playlists-routes.test.ts` (mocked repos, real `requireScope`, faked `requireAuth` via `X-Test-User` / `X-Test-Scopes`; the playlist file also keeps the real rate limiter, with `X-Test-Token` as the token id, to prove the shared bucket), `app-mount.test.ts` (every route answers 401 on the real app).

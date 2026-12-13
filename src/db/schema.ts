@@ -2098,6 +2098,43 @@ export const humorEntries = pgTable(
 );
 
 // ------------------------------------------------------------------
+// humor_playlists — playlists / saved collections (an Instagram saved
+// collection, a YouTube playlist, a TikTok collection, a Bilibili favlist)
+// Shane registers once instead of adding their clips one by one. A local
+// agent visits each one, collects every clip and adds the new ones to
+// humor_entries through POST /api/humor, then writes its sync report back
+// here. The site never fetches a playlist itself. `url` is stored through
+// the same normalizeHumorUrl as entries, so (user_id, url) is the dedupe.
+// Deleting a playlist never deletes the entries it brought in.
+// ------------------------------------------------------------------
+export const humorPlaylists = pgTable(
+  "humor_playlists",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    // Same values as humor_entries.platform, derived from the stored url.
+    platform: text("platform").notNull(),
+    title: text("title"),
+    note: text("note"),
+    // The agent's last sync: when, 'ok' | 'failed', the error text on a
+    // failure, and how many clips the playlist held.
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastSyncStatus: text("last_sync_status"),
+    lastSyncError: text("last_sync_error"),
+    itemCount: integer("item_count"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("humor_playlists_user_url_unique").on(t.userId, t.url),
+    index("humor_playlists_user_created_idx").on(t.userId, t.createdAt.desc()),
+  ],
+);
+
+// ------------------------------------------------------------------
 // wheel_templates — "Spin Wheel" element: saved wheels of options
 // (e.g. "Weekly dinner", the dishes proposed for the week) that can be
 // loaded and spun again. The spin itself happens in the browser; only the

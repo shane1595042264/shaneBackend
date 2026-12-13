@@ -20,6 +20,10 @@ describe("/api/humor is mounted", () => {
     ["POST", "/api/humor"],
     ["PATCH", "/api/humor/11111111-1111-4111-8111-111111111111"],
     ["DELETE", "/api/humor/11111111-1111-4111-8111-111111111111"],
+    ["GET", "/api/humor/playlists"],
+    ["POST", "/api/humor/playlists"],
+    ["PATCH", "/api/humor/playlists/11111111-1111-4111-8111-111111111111"],
+    ["DELETE", "/api/humor/playlists/11111111-1111-4111-8111-111111111111"],
   ])("%s %s answers 401 without a token", async (method, path) => {
     const res = await app.request(path, { method });
     expect(res.status).toBe(401);

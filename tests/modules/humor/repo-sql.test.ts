@@ -19,6 +19,12 @@ vi.mock("@/db/client", async () => {
 });
 
 import { createHumorEntry, listHumorEntries, updateHumorEntry } from "@/modules/humor/repo";
+import {
+  createHumorPlaylist,
+  deleteHumorPlaylist,
+  listHumorPlaylists,
+  updateHumorPlaylist,
+} from "@/modules/humor/playlists-repo";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
@@ -94,5 +100,61 @@ describe("humor repo SQL", () => {
     const { text } = sent.queries[0];
     expect(text).toMatch(/^update "humor_entries" set "status" = \$1, "watched_at" = \$2, "updated_at" = case when /);
     expect(text).not.toContain('"watched_at" = now()');
+  });
+});
+
+describe("humor playlists repo SQL", () => {
+  it("list: owner only, (created_at, id) desc, limit", async () => {
+    await listHumorPlaylists("u1", 200);
+    const { text, values } = sent.queries[0];
+    expect(text).toMatch(/^select .* from "humor_playlists" where "humor_playlists"\."user_id" = \$1 /);
+    expect(text).toMatch(/order by "humor_playlists"\."created_at" desc, "humor_playlists"\."id" desc limit \$2$/);
+    expect(values).toEqual(["u1", 200]);
+  });
+
+  it("create: ON CONFLICT (user_id, url) DO NOTHING RETURNING, and the row maps back", async () => {
+    // rowMode "array": one value per column, in table order.
+    const now = new Date();
+    sent.rows = [[ID, "u1", "https://youtube.com/playlist?list=PLx", "youtube", null, null, null, null, null, null, now, now]];
+    const out = await createHumorPlaylist({
+      userId: "u1",
+      url: "https://youtube.com/playlist?list=PLx",
+      platform: "youtube",
+      title: null,
+      note: null,
+    });
+    expect(sent.queries[0].text).toMatch(/^insert into "humor_playlists" .* on conflict \("user_id","url"\) do nothing returning /);
+    expect(out.playlist).toMatchObject({
+      id: ID,
+      url: "https://youtube.com/playlist?list=PLx",
+      lastSyncedAt: null,
+      lastSyncStatus: null,
+      itemCount: null,
+    });
+  });
+
+  it("update: the sync report is written and updatedAt stamps only on change", async () => {
+    const when = new Date("2026-12-13T08:00:00.000Z");
+    await updateHumorPlaylist(ID, "u1", { lastSyncedAt: when, lastSyncStatus: "ok", itemCount: 42 });
+    const { text, values } = sent.queries[0];
+    expect(text).toMatch(
+      /^update "humor_playlists" set "last_synced_at" = \$1, "last_sync_status" = \$2, "item_count" = \$3, "updated_at" = case when /,
+    );
+    expect(text).toContain('"humor_playlists"."last_synced_at" is distinct from $4');
+    expect(text).toContain('"humor_playlists"."last_sync_status" is distinct from $5');
+    expect(text).toContain('"humor_playlists"."item_count" is distinct from $6');
+    expect(text).toContain('then now() else "humor_playlists"."updated_at" end');
+    expect(text).toContain('where ("humor_playlists"."id" = $7 and "humor_playlists"."user_id" = $8)');
+    expect(text).not.toContain('"url" =');
+    expect(values).toEqual([when.toISOString(), "ok", 42, when.toISOString(), "ok", 42, ID, "u1"]);
+  });
+
+  it("delete: one statement on humor_playlists, owner-scoped (entries untouched)", async () => {
+    await deleteHumorPlaylist(ID, "u1");
+    expect(sent.queries).toHaveLength(1);
+    const { text, values } = sent.queries[0];
+    expect(text).toMatch(/^delete from "humor_playlists" where \("humor_playlists"\."id" = \$1 and "humor_playlists"\."user_id" = \$2\) returning /);
+    expect(text).not.toContain("humor_entries");
+    expect(values).toEqual([ID, "u1"]);
   });
 });
