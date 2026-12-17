@@ -2161,3 +2161,44 @@ export const wheelTemplates = pgTable(
     index("wheel_templates_user_updated_idx").on(t.userId, t.updatedAt.desc()),
   ],
 );
+
+// ------------------------------------------------------------------
+// OAuth for MCP connectors. Claude's custom connectors (and any
+// MCP client) sign in through the MCP authorization flow instead of a pasted
+// PAT: the client registers itself (oauth_clients, RFC 7591), the owner signs
+// in with Google on shanejli.com/oauth/authorize and approves, the client
+// trades a one-time code (oauth_auth_codes, PKCE S256) for an access token.
+// The access token is an ordinary api_tokens row, so scopes, rate limits and
+// revocation on /settings/tokens all work as for a hand-minted PAT.
+// ------------------------------------------------------------------
+export const oauthClients = pgTable("oauth_clients", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  clientName: varchar("client_name", { length: 100 }),
+  redirectUris: text("redirect_uris").array().notNull(),
+  // sha256 of the client secret for clients that asked for client_secret_basic
+  // or client_secret_post; null for public clients ("none").
+  secretHash: varchar("secret_hash", { length: 64 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const oauthAuthCodes = pgTable(
+  "oauth_auth_codes",
+  {
+    // sha256 of the code; the code itself is only ever in the redirect.
+    codeHash: varchar("code_hash", { length: 64 }).primaryKey(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: varchar("code_challenge", { length: 128 }).notNull(),
+    scopes: text("scopes").array().notNull(),
+    resource: text("resource"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("oauth_auth_codes_expires_idx").on(t.expiresAt)],
+);

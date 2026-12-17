@@ -6,7 +6,7 @@
 
 - **Stateless, tools only, JSON responses.** Every message is one POST; answers are `application/json` (the transport allows that instead of SSE), notifications get 202 with no body, `GET`/`DELETE` are 405. No `Mcp-Session-Id`, so any instance answers anything. Small enough that `protocol.ts` implements it directly; there is no SDK dependency.
 - **Versions:** `initialize` echoes a requested version from `SUPPORTED_PROTOCOL_VERSIONS`, else answers `LATEST_PROTOCOL_VERSION`. Batches (dropped from the spec in 2025-06-18) are still answered, max 20.
-- **Auth:** `requireAuth` on the route, so `Authorization: Bearer <PAT>` (or a browser JWT). A 401 carries `WWW-Authenticate: Bearer`. A cross-site browser `Origin` is 403 (the spec's DNS-rebinding rule); native clients send none.
+- **Auth:** `requireAuth` on the route, so `Authorization: Bearer <PAT>` (or a browser JWT). A 401 carries `WWW-Authenticate: Bearer` with `resource_metadata`, which is how a client finds the OAuth sign-in in `modules/oauth` (Claude's custom connectors use it). A cross-site browser `Origin` is 403 (the spec's DNS-rebinding rule); native clients send none.
 
 ## Tools never touch the database
 
@@ -19,7 +19,9 @@ Each tool in `tools.ts` builds one ordinary API request and the route replays it
 - A typed tool's bounds are the route's bounds (SHAN-708). Looser and the model gets a 400 for a call it was told is fine; stricter and the tool refuses what the API takes. `tests/modules/mcp/route-bounds.test.ts` checks each typed string input against the exported zod schema of the route it replays. Add a typed tool, add its strings there.
 - A non-2xx answer becomes `isError` with `HTTP <status>` and the body. Results over `MAX_RESULT_CHARS` (60k) are truncated with a note telling the model to narrow the request.
 
-## Connecting Claude Code
+## Connecting Claude
+
+As a Claude custom connector: URL `https://shanejli.com/api/mcp`, no client id or secret; Claude signs in through `modules/oauth` (Google, then Allow). Or Claude Code with a pasted PAT:
 
 ```bash
 claude mcp add --transport http --scope user shanejli https://shanejli.com/api/mcp --header "Authorization: Bearer pat_..."

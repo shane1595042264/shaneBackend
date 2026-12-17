@@ -1,7 +1,8 @@
 // SHAN-704: POST /api/mcp, the Streamable HTTP endpoint (see protocol.ts).
 //
 // Reach it as https://shanejli.com/api/mcp (the frontend's /api rewrite) or on
-// the Railway origin. Authenticate with `Authorization: Bearer <PAT>`; a
+// the Railway origin. Authenticate with `Authorization: Bearer <PAT>`, or let
+// the client sign in through OAuth (modules/oauth), which mints it a PAT; a
 // browser JWT works too but expires, so a PAT is what a client should hold.
 // The tools replay requests against the app in-process via `dispatch`, with
 // the same header, so this route grants nothing the token could not already
@@ -11,6 +12,7 @@ import { Hono } from "hono";
 import { requireAuth, type AuthVars } from "@/modules/auth/middleware";
 import { handleMessage, JSONRPC_ERRORS, rpcError, type JsonRpcResponse } from "./protocol";
 import type { ApiCall, ApiResult, ToolContext } from "./tools";
+import { resourceMetadataUrl } from "@/modules/oauth/core";
 
 export type Dispatch = (req: Request) => Response | Promise<Response>;
 
@@ -78,9 +80,12 @@ export function createMcpRoutes(dispatch: Dispatch) {
   r.use("*", async (c, next) => {
     if (!originAllowed(c.req.header("Origin"))) return c.json({ error: "Origin not allowed" }, 403);
     await next();
-    // Tells an MCP client this is a bearer-token server when the token is
-    // missing or revoked, instead of a bare 401.
-    if (c.res.status === 401) c.res.headers.set("WWW-Authenticate", 'Bearer realm="shanejli.com"');
+    // Tells an MCP client where to sign in when the token is missing or
+    // revoked: resource_metadata (RFC 9728) leads it to the OAuth server in
+    // modules/oauth, which is how Claude's custom connectors connect.
+    if (c.res.status === 401) {
+      c.res.headers.set("WWW-Authenticate", `Bearer realm="shanejli.com", resource_metadata="${resourceMetadataUrl()}"`);
+    }
   });
 
   const POST_ONLY = { error: "This MCP endpoint takes POST only: JSON responses, no SSE stream, no sessions." };

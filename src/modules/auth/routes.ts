@@ -9,6 +9,7 @@ import { JWT_SECRET } from "./config";
 import { optionalAuth, requireAuth, requireBrowserSession } from "./middleware";
 import { uuidId } from "@/modules/shared/validators";
 import { mintToken, listTokens, revokeToken } from "./tokens";
+import { ALLOWED_SCOPES } from "./scopes";
 
 const GOOGLE_JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs")
@@ -221,16 +222,6 @@ authRoutes.patch(
   },
 );
 
-const ALLOWED_SCOPES = [
-  "entries:write",
-  "suggestions:write",
-  "comments:write",
-  "reactions:write",
-  "knowledge:write",
-  "trips:write",
-  "practice:write",
-  "humor:write",
-] as const;
 
 const mintTokenSchema = z.object({
   name: z.string().min(1).max(80),

@@ -38,7 +38,7 @@ Order: `requireAuth, requireAdmin(), zValidator(...)` — auth first so we know 
 
 ## Allowed scopes
 
-Defined as a const tuple in `routes.ts` (`ALLOWED_SCOPES`) so `z.enum` enforces validity. Adding a scope = append to the array AND surface it in the frontend mint dialog (`shaneFrontend/apps/shell/components/settings/mint-token-dialog.tsx`).
+Defined as a const tuple in `scopes.ts` (`ALLOWED_SCOPES`, shared with `modules/oauth`) so `z.enum` enforces validity. Adding a scope = append to the array AND surface it in the frontend mint dialog (`shaneFrontend/apps/shell/components/settings/mint-token-dialog.tsx`).
 
 Current scopes:
 - `entries:write` — journal entry create/edit

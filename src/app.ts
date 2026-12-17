@@ -22,6 +22,7 @@ import { teaEntriesRoutes } from "@/modules/tea-entries/routes";
 import { skincareRoutes } from "@/modules/skincare/routes";
 import { humorRoutes } from "@/modules/humor/routes";
 import { wheelsRoutes } from "@/modules/wheels/routes";
+import { oauthRoutes, wellKnownRoutes } from "@/modules/oauth/routes";
 import { scoreboardRoutes } from "@/modules/scoreboard/routes";
 import { coursesRoutes } from "@/modules/courses/routes";
 import { blitzRoutes } from "@/modules/blitz/routes";
@@ -143,6 +144,10 @@ app.route("/api/art-desk", artDeskRoutes);
 // SHAN-704: MCP server. Its tools replay requests against this same app
 // in-process, with the caller's own Authorization header.
 app.route("/api/mcp", createMcpRoutes((req) => app.fetch(req)));
+// Sign-in for MCP connectors (Claude custom connectors): discovery documents,
+// client registration and the code-for-token exchange. See modules/oauth.
+app.route("/.well-known", wellKnownRoutes);
+app.route("/api/oauth", oauthRoutes);
 app.route("/api/integrations/wechat", wechatRoutes);
 app.route("/api/integrations/calendar", calendarConnectRoutes);
 
