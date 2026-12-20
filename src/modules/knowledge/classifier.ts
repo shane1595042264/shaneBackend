@@ -1,4 +1,5 @@
 import { generateText } from "@/modules/shared/llm";
+import { normalizeCategory } from "./category";
 
 export interface ClassificationSource {
   app: string | null;
@@ -101,7 +102,9 @@ Note: "${text.replace(/"/g, '\\"')}"`,
     }
 
     return {
-      category: parsed.category || "general",
+      // Stored lowercase like every category (category.ts). The prompt asks
+      // for lowercase, but a model can still answer "Coding".
+      category: (typeof parsed.category === "string" && normalizeCategory(parsed.category)) || "general",
       word: parsed.word || text.slice(0, 100),
       language: parsed.language || "general",
       definition: parsed.definition || "",

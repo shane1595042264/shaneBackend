@@ -121,3 +121,36 @@ describe("classifyNote source extraction", () => {
     expect(result.source).toBeNull();
   });
 });
+
+// Owner request: categories are stored lowercase (category.ts), and the model's
+// answer is a category like any other.
+describe("classifyNote category", () => {
+  const answer = (category: unknown) =>
+    mockGenerateText.mockResolvedValue({
+      text: JSON.stringify({
+        category,
+        word: "void return type",
+        language: "typescript",
+        definition: "void describes the return type",
+        pronunciation: "",
+        partOfSpeech: "type",
+        exampleSentence: "",
+        labels: [],
+        source: null,
+      }),
+      modelUsed: "claude-haiku-4-5-20251001",
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+
+  it("lowercases and trims what the model answers", async () => {
+    answer(" Coding ");
+    expect((await classifyNote("void is a return type")).category).toBe("coding");
+  });
+
+  it("falls back to general for a blank or non-text category", async () => {
+    answer("   ");
+    expect((await classifyNote("void is a return type")).category).toBe("general");
+    answer(42);
+    expect((await classifyNote("void is a return type")).category).toBe("general");
+  });
+});

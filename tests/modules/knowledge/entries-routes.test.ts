@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 import { __resetRateLimitBuckets } from "@/modules/shared/rate-limit";
 
-const { mockSelect, mockInsert, mockDelete, mockUpdate, mockExecute, mockTransaction, mockSql } = vi.hoisted(() => ({
+const { mockSelect, mockSelectDistinct, mockInsert, mockDelete, mockUpdate, mockExecute, mockTransaction, mockSql } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
+  mockSelectDistinct: vi.fn(),
   mockTransaction: vi.fn(),
   mockInsert: vi.fn(),
   mockDelete: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/db/client", () => ({
   db: {
     insert: mockInsert,
     select: mockSelect,
+    selectDistinct: mockSelectDistinct,
     delete: mockDelete,
     update: mockUpdate,
     execute: mockExecute,
@@ -1394,5 +1396,132 @@ describe("POST /api/knowledge/entries — overlapping creates (SHAN-753)", () =>
     expect(mockTransaction).toHaveBeenCalledTimes(1);
     expect(forFn).toHaveBeenCalledWith("update");
     expect((setFn.mock.calls[0] as unknown[])[0]).toMatchObject({ word: "hello", memorizationLocations: ["Gym", "PMG"] });
+  });
+});
+
+// Owner request: an iPhone capitalizes the Category field, and a card saved as
+// "Dance" dropped out of the Dance filter and put a second Dance pill beside
+// the first. Categories are stored lowercase and read in any casing
+// (category.ts); tests/modules/knowledge/category.test.ts pins the real SQL.
+describe("categories: stored lowercase, read in any casing (owner request)", () => {
+  const validId = "11111111-1111-1111-1111-111111111111";
+  const authHeaders = { "Content-Type": "application/json", "X-Test-User": "user-1" };
+  /** categoryKey() under the mocked sql: lower(trim(category)). */
+  const lowerCategory = { __sql: "lower(trim(?))" };
+
+  /** Each select answers with the next rows; returns the where clause each one was given. */
+  function selectSeq(...rowsList: unknown[][]) {
+    const wheres: unknown[] = [];
+    for (const rows of rowsList) {
+      mockSelect.mockImplementationOnce(() => ({
+        from: () => ({
+          where: (w: unknown) => {
+            wheres.push(w);
+            return Promise.resolve(rows);
+          },
+        }),
+      }));
+    }
+    return wheres;
+  }
+
+  /** GET /entries' page and count selects, recording both where clauses. */
+  function listReturns(rows: unknown[]) {
+    const wheres: unknown[] = [];
+    const chain = (result: unknown[]) => {
+      const c: Record<string, unknown> = {};
+      for (const m of ["from", "orderBy", "limit", "offset"]) c[m] = vi.fn(() => c);
+      c.where = vi.fn((w: unknown) => {
+        wheres.push(w);
+        return c;
+      });
+      Object.assign(c, { then: (r: any, j: any) => Promise.resolve(result).then(r, j) });
+      return c;
+    };
+    mockSelect.mockReturnValueOnce(chain(rows)).mockReturnValueOnce(chain([{ count: rows.length }]));
+    return wheres;
+  }
+
+  it('POST /entries stores " Dance " as "dance" and looks for a duplicate under that name', async () => {
+    const wheres = selectSeq([], []);
+    const valuesFn = insertReturning({ id: validId, category: "dance" });
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "Pretzel", language: "n/a", category: " Dance ", autoEnrich: false }),
+    });
+    expect(res.status).toBe(201);
+    expect((valuesFn.mock.calls[0]![0] as Record<string, unknown>).category).toBe("dance");
+    // The cheap check and the one under the key lock.
+    expect(wheres).toHaveLength(2);
+    for (const w of wheres) expect(JSON.stringify(w)).toContain('"v":"dance"');
+  });
+
+  it('POST /entries answers 409 for "Dance" when the card is already filed under "dance"', async () => {
+    const wheres = selectSeq([{ id: validId, word: "Pretzel", language: "n/a", category: "dance" }]);
+    const res = await app.request("/api/knowledge/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ word: "Pretzel", language: "n/a", category: "Dance", autoEnrich: false }),
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe('"Pretzel" already exists in dance/n/a');
+    expect(JSON.stringify(wheres[0])).toContain('"v":"dance"');
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('PUT /entries/:id stores "Dance" as "dance", checking the key it moves to', async () => {
+    const wheres = selectSeq([{ createdBy: "user-1", word: "Pretzel", language: "n/a", category: "general" }], []);
+    const setFn = vi.fn(() => ({
+      where: () => ({ returning: () => Promise.resolve([{ id: validId, category: "dance" }]) }),
+    }));
+    mockUpdate.mockImplementation(() => ({ set: setFn }));
+    const res = await app.request(`/api/knowledge/entries/${validId}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ category: "Dance" }),
+    });
+    expect(res.status).toBe(200);
+    expect((setFn.mock.calls[0] as unknown[])[0]).toMatchObject({ category: "dance" });
+    expect(JSON.stringify(wheres[1])).toContain('"v":"dance"');
+  });
+
+  it("PUT /entries/:id with only another casing of the stored category moves no key", async () => {
+    selectSeq([{ createdBy: "user-1", word: "Pretzel", language: "n/a", category: "dance" }]);
+    updateReturning([{ id: validId, category: "dance" }]);
+    const res = await app.request(`/api/knowledge/entries/${validId}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ category: " DANCE " }),
+    });
+    expect(res.status).toBe(200);
+    // No clash lookup and no key lock: "dance" is where the card already is.
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).not.toHaveBeenCalled();
+  });
+
+  it("GET /entries?category= filters the same way for Dance, dance and DANCE", async () => {
+    const { inArray } = await import("drizzle-orm");
+    for (const param of ["Dance", "dance", " DANCE "]) {
+      vi.mocked(inArray).mockClear();
+      const wheres = listReturns([{ id: validId, category: "dance" }]);
+      const res = await app.request(`/api/knowledge/entries?category=${encodeURIComponent(param)}`);
+      expect(res.status).toBe(200);
+      expect(inArray).toHaveBeenCalledWith(lowerCategory, ["dance"]);
+      // The page and its total narrow alike.
+      expect(wheres).toHaveLength(2);
+      for (const w of wheres) expect(JSON.stringify(w)).toContain('"vs":["dance"]');
+    }
+  });
+
+  it("GET /categories lists each category once, lowercase", async () => {
+    const orderBy = vi.fn(() => Promise.resolve([{ category: "coding" }, { category: "dance" }]));
+    mockSelectDistinct.mockImplementation(() => ({ from: () => ({ orderBy }) }));
+    const res = await app.request("/api/knowledge/categories");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ categories: ["coding", "dance"] });
+    // Distinct over lower(trim(category)), so a stored "Dance" and "dance" are one.
+    expect(mockSelectDistinct).toHaveBeenCalledWith({ category: lowerCategory });
+    expect(orderBy).toHaveBeenCalledWith(lowerCategory);
   });
 });

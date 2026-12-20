@@ -5,19 +5,26 @@ import { __resetRateLimitBuckets } from "@/modules/shared/rate-limit";
 // SHAN-604: every knowledge write that accepts a PAT is rate limited. Enrich
 // sends an LLM request per call (10/min), card and connection writes share the
 // 30/min card bucket with POST /entries, and comments have their own 30/min
-// bucket. Rows are never found here, so each request that gets past the
-// limiter ends in a cheap 404; the limiter counts it all the same.
+// bucket. Recite (owner request) has a 30/min deck bucket, and typed attempts
+// share a 60/min bucket with dance marks. Rows are never found here, so each
+// request that gets past the limiter ends in a cheap 404 (a 400 for the deck,
+// below); the limiter counts it all the same.
 
-const { mockSelect, mockEnrich, mockUpdateComment, mockDeleteComment } = vi.hoisted(() => ({
+const { mockSelect, mockEnrich, mockUpdateComment, mockDeleteComment, mockUpsertLocation } = vi.hoisted(() => ({
   mockSelect: vi.fn(),
   mockEnrich: vi.fn(),
   mockUpdateComment: vi.fn(),
   mockDeleteComment: vi.fn(),
+  mockUpsertLocation: vi.fn(),
 }));
 
 vi.mock("@/modules/knowledge/classifier", () => ({ classifyNote: vi.fn() }));
 vi.mock("@/modules/knowledge/bilibili", () => ({ postToBilibili: vi.fn() }));
 vi.mock("@/modules/vocabulary/ai-enricher", () => ({ enrichWord: mockEnrich }));
+
+// The deck saves its place before it reads a single card. No place is saved
+// here, so a deck request that gets past the limiter ends in a cheap 400.
+vi.mock("@/modules/practice/locations-repo", () => ({ upsertLocation: mockUpsertLocation }));
 
 vi.mock("@/modules/knowledge/comments-repo", () => ({
   createComment: vi.fn(),
@@ -79,6 +86,7 @@ beforeEach(() => {
   mockSelect.mockImplementation(() => ({ from: () => ({ where: empty }) }));
   mockUpdateComment.mockResolvedValue(null);
   mockDeleteComment.mockResolvedValue(false);
+  mockUpsertLocation.mockResolvedValue(null);
 });
 
 type Call = { method: string; path: string; body?: unknown };
@@ -101,6 +109,17 @@ const commentWrites: Record<string, Call> = {
   "POST /entries/:id/comments": { method: "POST", path: `/entries/${ID}/comments`, body: { content: "hi" } },
   "PATCH /comments/:id": { method: "PATCH", path: `/comments/${ID}`, body: { content: "hi" } },
   "DELETE /comments/:id": { method: "DELETE", path: `/comments/${ID}` },
+};
+
+const reciteDeck: Call = { method: "POST", path: "/recite/deck", body: { location: "Mirra" } };
+
+const reciteAttempts: Record<string, Call> = {
+  "POST /entries/:id/recite": {
+    method: "POST",
+    path: `/entries/${ID}/recite`,
+    body: { location: "Mirra", answer: "kernel log" },
+  },
+  "POST /entries/:id/dance": { method: "POST", path: `/entries/${ID}/dance`, body: { location: "Mirra" } },
 };
 
 function send(call: Call, token: string | null = "tok-1") {
@@ -179,6 +198,58 @@ describe("knowledge comment writes rate limit (SHAN-604)", () => {
 
   it("does not share a bucket with card writes", async () => {
     await sendTimes(commentWrites["POST /entries/:id/comments"], 30);
+    expect((await send(cardWrites["PUT /entries/:id"])).status).toBe(404);
+  });
+});
+
+describe("POST /api/knowledge/recite/deck rate limit", () => {
+  it("429s the 31st call in a minute from one PAT, before the place is saved", async () => {
+    await sendTimes(reciteDeck, 30);
+    const res = await send(reciteDeck);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(mockUpsertLocation).toHaveBeenCalledTimes(30);
+  });
+
+  it("never limits a browser session", async () => {
+    await sendTimes(reciteDeck, 35, null);
+  });
+
+  it("does not share a bucket with attempts or card writes", async () => {
+    await sendTimes(reciteDeck, 30);
+    expect((await send(reciteAttempts["POST /entries/:id/recite"])).status).toBe(404);
+    expect((await send(cardWrites["PUT /entries/:id"])).status).toBe(404);
+  });
+});
+
+// A typed attempt can be a model call. A dance mark is recite's analogue of a
+// typed pass, so it spends from the same budget (owner request).
+describe("recite attempt and dance mark rate limit", () => {
+  for (const [name, call] of Object.entries(reciteAttempts)) {
+    it(`${name} 429s the 61st call in a minute from one PAT, before any lookup`, async () => {
+      await sendTimes(call, 60);
+      const selectsBefore = mockSelect.mock.calls.length;
+      const res = await send(call);
+      expect(res.status).toBe(429);
+      expect(res.headers.get("Retry-After")).toBe("60");
+      expect(mockSelect.mock.calls.length).toBe(selectsBefore);
+    });
+  }
+
+  it("shares one 60/min bucket between typed attempts and dance marks", async () => {
+    await sendTimes(reciteAttempts["POST /entries/:id/recite"], 30);
+    await sendTimes(reciteAttempts["POST /entries/:id/dance"], 30);
+    expect((await send(reciteAttempts["POST /entries/:id/recite"])).status).toBe(429);
+    expect((await send(reciteAttempts["POST /entries/:id/dance"])).status).toBe(429);
+  });
+
+  it("never limits a browser session", async () => {
+    await sendTimes(reciteAttempts["POST /entries/:id/dance"], 65, null);
+  });
+
+  it("does not share a bucket with the deck or card writes", async () => {
+    await sendTimes(reciteAttempts["POST /entries/:id/dance"], 60);
+    expect((await send(reciteDeck)).status).toBe(400);
     expect((await send(cardWrites["PUT /entries/:id"])).status).toBe(404);
   });
 });

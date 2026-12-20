@@ -3,7 +3,7 @@ import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { db } from "@/db/client";
 import { vocabWords, vocabConnections } from "@/db/schema";
-import { desc, eq, ne, and, or, ilike, sql, inArray } from "drizzle-orm";
+import { desc, eq, ne, and, or, sql, inArray } from "drizzle-orm";
 import { enrichWord } from "@/modules/vocabulary/ai-enricher";
 import { enrichPatch } from "@/modules/vocabulary/enrich-patch";
 import { withVocabKeyLock, type Tx } from "@/modules/vocabulary/key-lock";
@@ -12,11 +12,12 @@ import { classifyNote } from "./classifier";
 import { postToBilibili } from "./bilibili";
 import { ingestSingle, mergeSource, type CallerSource } from "./ingest";
 import { applyLocationDelta, normalizeLocations, computeLongTermMemorized } from "./memorization";
+import { categoryField, categoryKey } from "./category";
+import { inCategories, matchesSearch, memorizedAt, notMemorizedAt } from "./entry-filters";
 import { reciteRoutes } from "./recite-routes";
 import { buildTermIndex, MAX_TERMS } from "./terms";
 import { optionalAuth, requireAuth, requireScope } from "@/modules/auth/middleware";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
-import { likeContains } from "@/modules/shared/like";
 import {
   trimmedRequired,
   trimmedOptional,
@@ -264,11 +265,13 @@ knowledgeRoutes.post(
 // Categories
 // ---------------------------------------------------------------------------
 
+// One entry per category, lowercase, however an older row stored it
+// (category.ts): "Dance" and "dance" are one filter pill, not two.
 knowledgeRoutes.get("/categories", async (c) => {
   const result = await db
-    .selectDistinct({ category: vocabWords.category })
+    .selectDistinct({ category: categoryKey() })
     .from(vocabWords)
-    .orderBy(vocabWords.category);
+    .orderBy(categoryKey());
   return c.json({ categories: result.map((r) => r.category) });
 });
 
@@ -308,7 +311,9 @@ knowledgeRoutes.get("/terms", async (c) => {
 const createWordSchema = z.object({
   word: trimmedRequired(255),
   language: trimmedRequired(50),
-  category: trimmedRequired(100).optional().default("vocabulary"),
+  // Lowercased (category.ts), so "Dance" and "dance" are one key to the
+  // duplicate check as well.
+  category: categoryField(100).optional().default("vocabulary"),
   definition: trimmedOptional(20000),
   pronunciation: trimmedOptional(255),
   partOfSpeech: trimmedOptional(50),
@@ -325,53 +330,19 @@ knowledgeRoutes.get("/entries", zValidator("query", wordsQuerySchema), async (c)
 
     const conditions = [];
     if (language) conditions.push(eq(vocabWords.language, language));
-    if (category) conditions.push(eq(vocabWords.category, category));
+    // In any casing, the way the recite deck reads `categories` (entry-filters.ts).
+    if (category) conditions.push(inCategories([category]));
     if (app) {
       // ->> extracts source.app as text; lower() on both sides keeps the match
       // case-insensitive without forcing callers to canonicalise (e.g. nibbler
       // vs Nibbler vs NIBBLER all hit the same set of rows).
       conditions.push(sql`lower(${vocabWords.source}->>'app') = lower(${app})`);
     }
-    if (location) {
-      // Membership test over the jsonb array rather than containment (@>) so the
-      // match can be case-insensitive — locations are free text and the same place
-      // gets typed "Cafe" and "cafe" across sessions.
-      conditions.push(
-        sql`EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(coalesce(${vocabWords.memorizationLocations}, '[]'::jsonb)) AS loc
-          WHERE lower(loc) = lower(${location})
-        )`
-      );
-    }
-    if (excludeLocation) {
-      // Same case-insensitive membership test, negated. coalesce() keeps cards
-      // with a NULL array in the result: never memorized anywhere means not
-      // memorized here either.
-      conditions.push(
-        sql`NOT EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(coalesce(${vocabWords.memorizationLocations}, '[]'::jsonb)) AS loc
-          WHERE lower(loc) = lower(${excludeLocation})
-        )`
-      );
-    }
-    if (search) {
-      // SHAN-545: escaped, not interpolated. Wrapping the raw term in percent
-      // signs made a search for "_" or "%" match every row in the table.
-      const pattern = likeContains(search);
-      conditions.push(
-        or(
-          ilike(vocabWords.word, pattern),
-          ilike(vocabWords.definition, pattern),
-          ilike(vocabWords.exampleSentence, pattern),
-          ilike(vocabWords.pronunciation, pattern),
-          ilike(vocabWords.partOfSpeech, pattern),
-          ilike(vocabWords.language, pattern),
-          sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${vocabWords.labels}) AS lbl WHERE lbl ILIKE ${pattern})`
-        )!
-      );
-    }
+    // The location and search filters live in entry-filters.ts, shared with the
+    // recite deck so browse and recite can never disagree about a card.
+    if (location) conditions.push(memorizedAt(location));
+    if (excludeLocation) conditions.push(notMemorizedAt(excludeLocation));
+    if (search) conditions.push(matchesSearch(search));
     if (label) {
       conditions.push(sql`${vocabWords.labels}::jsonb @> ${JSON.stringify([label])}::jsonb`);
     }
@@ -519,7 +490,8 @@ knowledgeRoutes.post(
 const updateWordSchema = z.object({
   word: trimmedRequired(255).optional(),
   language: trimmedRequired(50).optional(),
-  category: trimmedRequired(100).optional(),
+  // Lowercased like POST's, so the SHAN-741 key check compares what is stored.
+  category: categoryField(100).optional(),
   definition: trimmedClearable(20000),
   pronunciation: trimmedClearable(255),
   partOfSpeech: trimmedClearable(50),

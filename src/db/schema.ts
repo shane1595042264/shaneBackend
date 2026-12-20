@@ -307,6 +307,10 @@ export const vocabWords = pgTable(
     // filters and returns rows in sort order via one index scan, no separate Sort.
     // Leading-column prefix still covers equality-only lookups, so these replace
     // the old standalone (language)/(category) indexes rather than adding to them.
+    // The category browse has since stopped using its index: categories match
+    // in any casing, on lower(trim(category)) (modules/knowledge/category.ts),
+    // which a plain column index can't serve. Fine at a few hundred cards; past
+    // that, add an expression index on (lower(trim(category)), created_at).
     index("vocab_words_language_created_idx").on(t.language, t.createdAt),
     index("vocab_words_category_created_idx").on(t.category, t.createdAt),
     // Kept for the no-filter default browse (ORDER BY created_at with no WHERE).
