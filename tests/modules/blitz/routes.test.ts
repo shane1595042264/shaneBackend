@@ -17,6 +17,7 @@ vi.mock("@/modules/auth/tokens", () => ({
   lookupActiveToken: mockLookupActiveToken,
 }));
 vi.mock("@/modules/auth/config", () => ({
+  GOOGLE_CLIENT_ID: "test-client-id",
   JWT_SECRET: new TextEncoder().encode("test-secret-min-32-bytes-long-xxxx"),
 }));
 

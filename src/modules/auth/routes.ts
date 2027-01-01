@@ -6,7 +6,7 @@ import { users } from "@/db/schema";
 import { isOwnerEmail } from "@/modules/journal/access-repo";
 import { eq } from "drizzle-orm";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
-import { JWT_SECRET } from "./config";
+import { GOOGLE_CLIENT_ID, JWT_SECRET } from "./config";
 import { optionalAuth, requireAuth, requireBrowserSession } from "./middleware";
 import { uuidId } from "@/modules/shared/validators";
 import { mintToken, listTokens, revokeToken } from "./tokens";
@@ -82,7 +82,7 @@ authRoutes.post(
     try {
       const { payload: p } = await jwtVerify(credential, GOOGLE_JWKS, {
         issuer: ["https://accounts.google.com", "accounts.google.com"],
-        audience: process.env.GOOGLE_CLIENT_ID,
+        audience: GOOGLE_CLIENT_ID,
       });
       payload = p as Record<string, unknown>;
     } catch (err: any) {
