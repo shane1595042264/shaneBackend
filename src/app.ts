@@ -32,6 +32,7 @@ import { blogReadingRoutes } from "@/modules/blog/reading-routes";
 import { aiRoutes } from "@/modules/ai/routes";
 import { readerNotesRoutes } from "@/modules/reader-notes/routes";
 import { artDeskRoutes } from "@/modules/art-desk/routes";
+import { jaysRoomRoutes } from "@/modules/jays-room/routes";
 import { createMcpRoutes } from "@/modules/mcp/routes";
 import { isoDate } from "@/modules/shared/validators";
 import { notFoundHandler, errorHandler } from "@/modules/shared/http-errors";
@@ -83,6 +84,11 @@ app.use(
 // headers before calling the next middleware, so registering it here is what
 // lets the 304 substituted below inherit them. See modules/shared/conditional-get.
 app.use("*", conditionalGet);
+
+// Ahead of the two checks below, which answer before a route does: here another
+// account is turned away for not being the owner, whatever it sent, and every
+// answer is marked no-store. The module has its own size and NUL checks.
+app.route("/api/jays-room", jaysRoomRoutes);
 
 // What visitors may store, in every module. Before rejectNul, which reads the
 // body: an oversized one is refused unread. After cors, like it.

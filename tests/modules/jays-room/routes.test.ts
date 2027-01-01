@@ -1,0 +1,234 @@
+// The owner's private page, through the whole app: who gets which answer, and
+// that a refused write never reaches the database. Sign-in is real; the token
+// table, the owner lookup and the page's row are stood in for.
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SignJWT } from "jose";
+
+const { checkPage, readPage, writePage, tokens } = vi.hoisted(() => ({
+  checkPage: vi.fn(),
+  readPage: vi.fn(),
+  writePage: vi.fn(),
+  tokens: {
+    pat_owner: { userId: "owner", scopes: ["trips:write"], tokenId: "1" },
+    pat_owner_all: { userId: "owner", scopes: ["entries:write", "trips:write", "knowledge:write"], tokenId: "2" },
+    pat_owner_other: { userId: "owner", scopes: ["entries:write"], tokenId: "3" },
+    pat_stranger: { userId: "stranger", scopes: ["trips:write"], tokenId: "4" },
+    pat_stranger_none: { userId: "stranger", scopes: [], tokenId: "5" },
+  } as Record<string, unknown>,
+}));
+
+const SECRET = new TextEncoder().encode("test-secret-min-32-bytes-long-xxxx");
+vi.mock("@/modules/auth/config", () => ({
+  GOOGLE_CLIENT_ID: "test",
+  JWT_SECRET: new TextEncoder().encode("test-secret-min-32-bytes-long-xxxx"),
+}));
+vi.mock("@/modules/auth/tokens", async (original) => ({
+  ...(await original<typeof import("@/modules/auth/tokens")>()),
+  lookupActiveToken: async (t: string) => tokens[t] ?? null,
+}));
+vi.mock("@/modules/courses/repo", async (original) => ({
+  ...(await original<typeof import("@/modules/courses/repo")>()),
+  isSiteOwner: async (id: string) => id === "owner",
+}));
+vi.mock("@/modules/jays-room/repo", () => ({ checkPage, readPage, writePage }));
+vi.mock("@/cron/ingest", () => ({ ingestActivities: vi.fn() }));
+vi.mock("@/modules/shared/llm", () => ({ generateText: vi.fn() }));
+vi.mock("@/db/client", () => ({ getPool: vi.fn(), getDb: () => ({}), pool: {}, db: {} }));
+
+const { default: app } = await import("@/app");
+
+const jwt = (userId: string) =>
+  new SignJWT({ userId }).setProtectedHeader({ alg: "HS256" }).setExpirationTime("1h").sign(SECRET);
+const OWNER = await jwt("owner");
+const STRANGER = await jwt("stranger");
+
+const DOC = "<!doctype html><title>Stand-in</title><p>h\u00e9llo \u{1F600}</p>";
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const STAMP = { size: Buffer.byteLength(DOC), sha256: sha(DOC), updatedAt: "2027-01-01T00:00:00.000Z" };
+
+const call = (method: string, path: string, as?: string, init: RequestInit = {}) =>
+  app.request(`/api/jays-room${path}`, {
+    ...init,
+    method,
+    headers: { ...(as ? { Authorization: `Bearer ${as}` } : {}), ...(init.headers as object) },
+  });
+const putJson = (body: unknown, as: string | undefined = OWNER) =>
+  call("PUT", "", as, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const putFile = (content: BlobPart, sha256?: string, as: string | undefined = OWNER) => {
+  const form = new FormData();
+  form.set("file", new File([content], "page.html", { type: "text/html" }));
+  if (sha256 !== undefined) form.set("sha256", sha256);
+  return call("PUT", "", as, { body: form });
+};
+
+const ROUTES: [string, string][] = [["GET", ""], ["GET", "/check"], ["PUT", ""]];
+const ask = (method: string, path: string, as?: string) =>
+  method === "PUT" ? putJson({ html: DOC }, as ?? "") : call(method, path, as);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  checkPage.mockResolvedValue(STAMP);
+  readPage.mockResolvedValue({ ...STAMP, html: DOC });
+  writePage.mockResolvedValue(STAMP);
+});
+
+const untouched = () => {
+  expect(checkPage).not.toHaveBeenCalled();
+  expect(readPage).not.toHaveBeenCalled();
+  expect(writePage).not.toHaveBeenCalled();
+};
+
+describe("who may do what", () => {
+  it.each(ROUTES)("%s %s: signed out, and a dead token, get 401", async (method, path) => {
+    for (const as of [undefined, "pat_revoked", "nonsense"]) {
+      const res = await ask(method, path, as);
+      expect(res.status).toBe(401);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    untouched();
+  });
+
+  it.each(ROUTES)("%s %s: another account gets the owner-only 403, whatever its token holds", async (method, path) => {
+    for (const as of [STRANGER, "pat_stranger", "pat_stranger_none"]) {
+      const res = await ask(method, path, as);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "site_owner_required" });
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    untouched();
+  });
+
+  it("another account gets that 403 before its body is looked at", async () => {
+    for (const html of ["", "a\0b", "x".repeat(2 * 1024 * 1024)]) {
+      expect(await (await putJson({ html }, STRANGER)).json()).toMatchObject({ code: "site_owner_required" });
+    }
+  });
+
+  it("no token reads the document, the owner's own included", async () => {
+    for (const as of ["pat_owner", "pat_owner_all", "pat_owner_other"]) {
+      const res = await call("GET", "", as);
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain("Stand-in");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect(readPage).not.toHaveBeenCalled();
+  });
+
+  it("the owner's session reads it", async () => {
+    const res = await call("GET", "", OWNER);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ page: { ...STAMP, html: DOC } });
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("the check and the write take the owner's session, or a token with trips:write", async () => {
+    for (const as of [OWNER, "pat_owner", "pat_owner_all"]) {
+      for (const res of [await call("GET", "/check", as), await putJson({ html: DOC }, as)]) {
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ page: STAMP });
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+      }
+    }
+  });
+
+  it("an owner's token without the scope gets a 403 that names it", async () => {
+    for (const res of [await call("GET", "/check", "pat_owner_other"), await putJson({ html: DOC }, "pat_owner_other")]) {
+      expect(res.status).toBe(403);
+      expect((await res.json()).error).toContain("trips:write");
+    }
+    untouched();
+  });
+
+  it("says so when nothing is stored", async () => {
+    checkPage.mockResolvedValue(null);
+    readPage.mockResolvedValue(null);
+    expect(await (await call("GET", "/check", OWNER)).json()).toEqual({ page: null });
+    expect(await (await call("GET", "", OWNER)).json()).toEqual({ page: null });
+  });
+});
+
+describe("what it stores", () => {
+  it("takes both body shapes, with or without the expected hash", async () => {
+    for (const res of [
+      await putJson({ html: DOC }),
+      await putJson({ html: DOC, sha256: sha(DOC).toUpperCase() }),
+      await putFile(DOC),
+      await putFile(DOC, sha(DOC)),
+    ]) {
+      expect(res.status).toBe(200);
+    }
+    expect(writePage.mock.calls).toEqual([[DOC], [DOC], [DOC], [DOC]]);
+  });
+
+  it("keeps a byte order mark, so the hash of such a file still matches", async () => {
+    const withMark = `\uFEFF${DOC}`;
+    expect((await putFile(withMark, sha(withMark))).status).toBe(200);
+    expect(writePage).toHaveBeenCalledWith(withMark);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["blank", " \n\t "],
+    ["with a NUL", "<p>a\0b</p>"],
+  ])("refuses a document that is %s", async (_name, html) => {
+    for (const res of [await putJson({ html }), await putFile(html)]) {
+      expect(res.status).toBe(400);
+      expect(typeof (await res.json()).error).toBe("string");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect(writePage).not.toHaveBeenCalled();
+  });
+
+  it("counts the limit in bytes, not characters", async () => {
+    const MB = 1024 * 1024;
+    const fits = "\u00e9".repeat(MB / 2);
+    for (const res of [await putJson({ html: fits }), await putFile(fits)]) expect(res.status).toBe(200);
+    writePage.mockClear();
+    for (const html of [`${fits}x`, "x".repeat(MB + 1), "x".repeat(8 * MB)]) {
+      for (const res of [await putJson({ html }), await putFile(html)]) {
+        expect(res.status).toBe(413);
+        expect((await res.json()).error).toContain("too large");
+      }
+    }
+    expect(writePage).not.toHaveBeenCalled();
+  });
+
+  it("answers 409 and stores nothing when the hash is another document's", async () => {
+    const wrong = sha("something else");
+    for (const res of [await putJson({ html: DOC, sha256: wrong }), await putFile(DOC, wrong)]) {
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: "sha256_mismatch" });
+    }
+    // Not UTF-8: it could only be stored changed.
+    const bytes = new Uint8Array([0x3c, 0x70, 0x3e, 0xff, 0xfe]);
+    expect((await putFile(bytes, createHash("sha256").update(bytes).digest("hex"))).status).toBe(409);
+    expect(writePage).not.toHaveBeenCalled();
+  });
+
+  it("refuses a body with no document, and a hash that is not one", async () => {
+    const empty = new FormData();
+    for (const res of [
+      await putJson({}),
+      await putJson(null),
+      await putJson({ html: 5 }),
+      await call("PUT", "", OWNER, { body: empty }),
+      await call("PUT", "", OWNER, { headers: { "Content-Type": "application/json" }, body: "{" }),
+      await putJson({ html: DOC, sha256: "abc" }),
+      await putJson({ html: DOC, sha256: null }),
+      await putFile(DOC, ""),
+    ]) {
+      expect(res.status).toBe(400);
+    }
+    expect(writePage).not.toHaveBeenCalled();
+  });
+
+  it("marks a failed write no-store too", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    writePage.mockRejectedValue(new Error("database down"));
+    const res = await putJson({ html: DOC });
+    expect(res.status).toBe(500);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    said.mockRestore();
+  });
+});

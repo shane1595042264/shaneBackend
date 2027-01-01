@@ -17,6 +17,7 @@ import {
   boolean,
   real,
   primaryKey,
+  check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -2218,4 +2219,16 @@ export const paidUsage = pgTable(
     tokens: integer("tokens").notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.day, t.service] })],
+);
+
+// The one document of the owner's private page (modules/jays-room). The check
+// on the key is what keeps it to a single row: a write replaces it.
+export const ownerPage = pgTable(
+  "owner_page",
+  {
+    id: integer("id").primaryKey().default(1),
+    html: text("html").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("owner_page_one_row", sql`${t.id} = 1`)],
 );

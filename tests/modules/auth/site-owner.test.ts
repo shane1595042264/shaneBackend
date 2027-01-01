@@ -57,6 +57,7 @@ const { tripsRoutes } = await import("@/modules/trips/routes");
 const { practiceRoutes } = await import("@/modules/practice/routes");
 const { rngRoutes } = await import("@/modules/rng-capitalist/routes");
 const { requireSiteOwner } = await import("@/modules/auth/site-owner");
+const { jaysRoomRoutes } = await import("@/modules/jays-room/routes");
 const { default: site } = await import("@/app");
 
 const app = new Hono()
@@ -66,7 +67,8 @@ const app = new Hono()
   .route("/scoreboard", scoreboardRoutes)
   .route("/trips", tripsRoutes)
   .route("/practice", practiceRoutes)
-  .route("/rng", rngRoutes);
+  .route("/rng", rngRoutes)
+  .route("/jays-room", jaysRoomRoutes);
 app.onError((_e, c) => c.json({ error: "past the gate" }, 500));
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -111,6 +113,7 @@ const WRITES: [string, string][] = [
   ["DELETE", "/trips/a-trip"],
   ["POST", "/rng/plaid/link-token"],
   ["POST", "/rng/plaid/exchange"],
+  ["PUT", "/jays-room"],
 ];
 
 const send = (method: string, path: string, user?: string, body: unknown = {}) =>

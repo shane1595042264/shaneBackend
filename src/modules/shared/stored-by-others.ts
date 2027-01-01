@@ -104,6 +104,7 @@ export const NOT_BY_ACCOUNT: Record<string, string> = {
   vocab_connections: "only the owner links cards",
   oauth_clients: "no account yet; capped on its own in oauth/repo.ts",
   paid_usage: "four rows a day, by the server",
+  owner_page: "one row, and only the owner writes it",
 };
 
 /** What a row costs beyond its values: header, indexes, page slack. */
