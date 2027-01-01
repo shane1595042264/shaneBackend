@@ -168,6 +168,9 @@ vi.mock("@/modules/shared/rate-limit", () => ({
   createPATRateLimit: () => async (_c: unknown, next: () => Promise<void>) => {
     await next();
   },
+  createPaidRateLimit: () => async (_c: unknown, next: () => Promise<void>) => {
+    await next();
+  },
 }));
 
 vi.mock("@/modules/auth/middleware", () => ({

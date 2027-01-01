@@ -50,6 +50,57 @@ export function createPATRateLimit(opts: Options) {
   );
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * For routes that spend the site owner's money or quota (language models,
+ * Plaid, Unsplash). Counts every caller, browser sessions included, per
+ * account: all of an account's tokens and tabs share one budget, by the minute
+ * and by the day. Mount it after requireAuth. Counts live in memory, so a
+ * restart clears them.
+ */
+export function createPaidRateLimit(opts: Options & { limitPerDay: number }) {
+  return createMiddleware(async (c, next) => {
+    const userId = (c as unknown as { get(key: string): unknown }).get("userId") as string | null | undefined;
+    // requireAuth runs first, so this is a route wired up wrongly. Refuse it:
+    // letting it through would be an uncounted way to spend.
+    if (!userId) return c.json({ error: "Authentication required" }, 401);
+
+    const now = Date.now();
+    const windows = [
+      { name: `paid:${opts.bucket}:minute`, ms: WINDOW_MS, limit: opts.limitPerMinute },
+      { name: `paid:${opts.bucket}:day`, ms: DAY_MS, limit: opts.limitPerDay },
+    ].map((w) => {
+      if (!buckets.has(w.name)) buckets.set(w.name, new Map());
+      const bucket = buckets.get(w.name)!;
+      let entry = bucket.get(userId);
+      if (!entry || now - entry.windowStart >= w.ms) {
+        entry = { count: 0, windowStart: now };
+        bucket.set(userId, entry);
+      }
+      return { ...w, entry };
+    });
+
+    // A refused call spends nothing, so it is not counted.
+    const full = windows.filter((w) => w.entry.count >= w.limit).pop();
+    if (full) {
+      const seconds = Math.max(1, Math.ceil((full.entry.windowStart + full.ms - now) / 1000));
+      return c.json(
+        {
+          error:
+            full.ms === DAY_MS
+              ? "You have reached today's limit for this. Try again tomorrow."
+              : "Rate limit exceeded. Try again in 60 seconds.",
+        },
+        429,
+        { "Retry-After": String(seconds) },
+      );
+    }
+    for (const w of windows) w.entry.count += 1;
+    await next();
+  });
+}
+
 /** Test-only helper to clear all rate-limit state between tests. Empties each inner
  * bucket in place so any factory closure still pointing at one sees the cleared map. */
 export function __resetRateLimitBuckets() {

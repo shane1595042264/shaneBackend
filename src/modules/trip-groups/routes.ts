@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession } from "@/modules/auth/middleware";
+import { createPaidRateLimit } from "@/modules/shared/rate-limit";
 import {
   createTripGroup,
   listGroupsForUser,
@@ -74,9 +75,9 @@ type AuthEnv = { Variables: { userId: string } };
  *
  * All endpoints require a browser JWT; PATs get 403 whatever their scopes
  * (SHAN-567: requireAuth alone let every PAT through). The user must be
- * a member of the group to read its detail or post an idea. Anyone with
- * the slug can join via POST /:slug/join — invite-by-email lands in
- * Phase 2.
+ * a member of the group to read its detail or post an idea. Joining
+ * takes the group's invite code, which only its members are shown: the slug
+ * is the title in lower case, so knowing it proves nothing.
  */
 export const tripGroupsRoutes = new Hono<AuthEnv>();
 
@@ -110,6 +111,11 @@ tripGroupsRoutes.get(
 
 tripGroupsRoutes.use("*", requireAuth, requireBrowserSession("Trip groups"));
 
+// Consolidating is a model call. The other three can search Unsplash, on the
+// site owner's key, for days with no photo.
+const consolidateLimit = createPaidRateLimit({ bucket: "trip-consolidate", limitPerMinute: 5, limitPerDay: 30 });
+const photoSearchLimit = createPaidRateLimit({ bucket: "trip-photo-search", limitPerMinute: 30, limitPerDay: 300 });
+
 const slugParam = z.object({
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/),
 });
@@ -118,6 +124,14 @@ const ideaIdParam = z.object({
   slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/),
   ideaId: uuidId(),
 });
+
+/**
+ * What a member shares to let someone in: the group's own id, a random uuid.
+ * Keep it out of every answer a non-member can read.
+ */
+function inviteCodeOf(group: { id: string }): string {
+  return group.id;
+}
 
 const createGroupBody = z.object({
   title: z.string().min(1).max(200),
@@ -137,6 +151,7 @@ tripGroupsRoutes.post("/", zValidator("json", createGroupBody), async (c) => {
         id: group.id,
         slug: group.slug,
         title: group.title,
+        inviteCode: inviteCodeOf(group),
         createdAt: group.createdAt.toISOString(),
         updatedAt: group.updatedAt.toISOString(),
       },
@@ -178,6 +193,7 @@ tripGroupsRoutes.get("/:slug", zValidator("param", slugParam), async (c) => {
       title: detail.title,
       ownerId: detail.ownerId,
       isOwner: detail.ownerId === userId,
+      inviteCode: inviteCodeOf(detail),
       createdAt: detail.createdAt.toISOString(),
       updatedAt: detail.updatedAt.toISOString(),
       itinerary: detail.itinerary ?? null,
@@ -199,11 +215,19 @@ tripGroupsRoutes.get("/:slug", zValidator("param", slugParam), async (c) => {
   });
 });
 
-tripGroupsRoutes.post("/:slug/join", zValidator("param", slugParam), async (c) => {
+const joinBody = z.object({ inviteCode: z.string().max(100).optional() });
+
+// Everyone who cannot join gets the same answer, so this route does not say
+// which slugs exist.
+tripGroupsRoutes.post("/:slug/join", zValidator("param", slugParam), zValidator("json", joinBody), async (c) => {
   const userId = c.get("userId");
   const { slug } = c.req.valid("param");
+  const { inviteCode } = c.req.valid("json");
   const group = await getGroupBySlug(slug);
-  if (!group) return c.json({ error: "Not found" }, 404);
+  const invited = !!group && inviteCode?.trim().toLowerCase() === inviteCodeOf(group);
+  if (!group || (!invited && !(await isMember(group.id, userId)))) {
+    return c.json({ error: "You need this group's invite link to join. Ask a member to send it to you." }, 403);
+  }
   const added = await addMember(group.id, userId);
   return c.json({
     joined: added,
@@ -267,6 +291,7 @@ function suggestionJson(s: ItinerarySuggestion) {
  */
 tripGroupsRoutes.post(
   "/:slug/itinerary/consolidate",
+  consolidateLimit,
   zValidator("param", slugParam),
   async (c) => {
     const userId = c.get("userId");
@@ -463,6 +488,7 @@ const putItineraryBody = z.object({
  */
 tripGroupsRoutes.put(
   "/:slug/itinerary",
+  photoSearchLimit,
   zValidator("param", slugParam),
   zValidator("json", putItineraryBody),
   async (c) => {
@@ -593,6 +619,7 @@ const suggestionIdParam = z.object({
  */
 tripGroupsRoutes.post(
   "/:slug/itinerary/suggestions/:suggestionId/approve",
+  photoSearchLimit,
   zValidator("param", suggestionIdParam),
   async (c) => {
     const userId = c.get("userId");
@@ -788,6 +815,7 @@ tripGroupsRoutes.delete(
  */
 tripGroupsRoutes.post(
   "/:slug/itinerary/photos/unsplash-fill",
+  photoSearchLimit,
   zValidator("param", slugParam),
   async (c) => {
     const userId = c.get("userId");

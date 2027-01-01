@@ -10,7 +10,8 @@ import { generateText } from "@/modules/shared/llm";
 import { calculateThreshold, rollD20, determineVerdict } from "./engine";
 import { createLinkToken, exchangePublicToken, getCurrentBalance, getLastMonthSpend, isPlaidConfigured } from "./plaid";
 import { requireAuth, requireBrowserSession, requireScope } from "@/modules/auth/middleware";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPaidRateLimit } from "@/modules/shared/rate-limit";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { trimmedOptional } from "@/modules/shared/validators";
 import { httpUrlSchema } from "@/modules/shared/outbound-url";
 import { encodeKeysetCursor, keysetBefore, keysetCursorParam, parseKeysetCursor } from "@/modules/shared/keyset";
@@ -28,19 +29,21 @@ rngRoutes.use("*", requireAuth);
 // scope tea entries (SHAN-605) and skincare (SHAN-694) take. JWTs bypass.
 const rngScope = requireScope("entries:write");
 
-// Per-PAT rate limits. JWTs (browser sessions) bypass — tokenId is null.
+// Per-account limits, browser sessions included: both spend the owner's money.
 // evaluate fires the LLM (classifyProduct on URL scrape OR generateText on
 // manual input) on every request, so it gets the tight bucket — mirrors
 // vocabulary-enrich. The plaid bucket covers /budget (read-on-render, hits
 // accountsBalanceGet uncached per plaid.ts); the link-token + exchange setup
 // routes are browser-only (SHAN-594), so no PAT ever reaches them.
-const evaluateRateLimit = createPATRateLimit({
+const evaluateRateLimit = createPaidRateLimit({
   bucket: "rng-capitalist-evaluate",
   limitPerMinute: 10,
+  limitPerDay: 50,
 });
-const plaidRateLimit = createPATRateLimit({
+const plaidRateLimit = createPaidRateLimit({
   bucket: "rng-capitalist-plaid",
   limitPerMinute: 10,
+  limitPerDay: 200,
 });
 
 // Server-side URL guard. The route is auth-gated, but the URL is fed straight
@@ -235,9 +238,11 @@ rngRoutes.get("/bans", rngScope, async (c) => {
 // Bank linking is browser-only (SHAN-594). exchange inserts a new access token
 // and every read uses the newest, so a PAT that could reach these routes could
 // swap the owner's bank for its own and steer every budget and verdict.
+// Site owner only as well: every link is made on, and billed to, their Plaid
+// account.
 const bankLinking = requireBrowserSession("Bank linking");
 
-rngRoutes.post("/plaid/link-token", bankLinking, async (c) => {
+rngRoutes.post("/plaid/link-token", bankLinking, requireSiteOwner, async (c) => {
   if (!isPlaidConfigured()) return c.json({ error: "Plaid not configured" }, 500);
   const userId = c.get("userId");
   const linkToken = await createLinkToken(userId);
@@ -245,7 +250,7 @@ rngRoutes.post("/plaid/link-token", bankLinking, async (c) => {
 });
 
 export const exchangeSchema = z.object({ public_token: z.string().max(500) });
-rngRoutes.post("/plaid/exchange", bankLinking, zValidator("json", exchangeSchema), async (c) => {
+rngRoutes.post("/plaid/exchange", bankLinking, requireSiteOwner, zValidator("json", exchangeSchema), async (c) => {
   const userId = c.get("userId");
   const { public_token } = c.req.valid("json");
   await exchangePublicToken(public_token, userId);

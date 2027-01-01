@@ -68,7 +68,7 @@ import {
   dropLoneSurrogates,
   uuidId,
 } from "@/modules/shared/validators";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { journalAccessRoutes } from "./access-routes";
 import { requireJournalMembership } from "./access-middleware";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
@@ -86,6 +86,8 @@ const suggestionsWriteLimit = createPATRateLimit({
   bucket: "journal-suggestions-write",
   limitPerMinute: 30,
 });
+// A pinned note by the site owner is also read by the model (knowledge/ingest).
+const noteCardLimit = createPaidRateLimit({ bucket: "notes-to-cards", limitPerMinute: 30, limitPerDay: 500 });
 const commentsWriteLimit = createPATRateLimit({
   bucket: "journal-comments-write",
   limitPerMinute: 30,
@@ -900,6 +902,7 @@ journalRoutes.post(
   requireJournalMembership,
   requireScope("comments:write"),
   commentsWriteLimit,
+  noteCardLimit,
   zValidator("param", dateParam),
   zValidator("json", commentBody),
   async (c) => {

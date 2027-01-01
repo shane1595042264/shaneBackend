@@ -645,11 +645,11 @@ describe("vocabulary write rate limits (per PAT)", () => {
     expect(blocked.headers.get("Retry-After")).toBe("60");
   });
 
-  it("JWT requests bypass the limiter regardless of count", async () => {
+  it("a browser session is counted too: a new word can be a model call", async () => {
     selectRows([]);
     insertReturning({ id: validId, word: "spam", language: "en" });
     const headers = jwtHeaders();
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 30; i++) {
       const res = await app.request("/api/vocabulary/words", {
         method: "POST",
         headers,
@@ -657,9 +657,10 @@ describe("vocabulary write rate limits (per PAT)", () => {
       });
       expect(res.status).toBe(201);
     }
+    expect((await app.request("/api/vocabulary/words", { method: "POST", headers, body })).status).toBe(429);
   });
 
-  it("isolates the writes bucket per PAT id", async () => {
+  it("isolates the create bucket per account", async () => {
     selectRows([]);
     insertReturning({ id: validId, word: "spam", language: "en" });
     for (let i = 0; i < 30; i++) {
@@ -679,7 +680,7 @@ describe("vocabulary write rate limits (per PAT)", () => {
 
     const beta = await app.request("/api/vocabulary/words", {
       method: "POST",
-      headers: patHeaders({ token: "pat-beta" }),
+      headers: patHeaders({ token: "pat-beta", user: "u-other" }),
       body,
     });
     expect(beta.status).toBe(201);

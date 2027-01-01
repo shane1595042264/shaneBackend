@@ -55,6 +55,7 @@ const { vocabularyRoutes } = await import("@/modules/vocabulary/routes");
 const { scoreboardRoutes } = await import("@/modules/scoreboard/routes");
 const { tripsRoutes } = await import("@/modules/trips/routes");
 const { practiceRoutes } = await import("@/modules/practice/routes");
+const { rngRoutes } = await import("@/modules/rng-capitalist/routes");
 const { requireSiteOwner } = await import("@/modules/auth/site-owner");
 const { default: site } = await import("@/app");
 
@@ -64,7 +65,8 @@ const app = new Hono()
   .route("/vocabulary", vocabularyRoutes)
   .route("/scoreboard", scoreboardRoutes)
   .route("/trips", tripsRoutes)
-  .route("/practice", practiceRoutes);
+  .route("/practice", practiceRoutes)
+  .route("/rng", rngRoutes);
 app.onError((_e, c) => c.json({ error: "past the gate" }, 500));
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -107,6 +109,8 @@ const WRITES: [string, string][] = [
   ["POST", "/trips"],
   ["PATCH", "/trips/a-trip"],
   ["DELETE", "/trips/a-trip"],
+  ["POST", "/rng/plaid/link-token"],
+  ["POST", "/rng/plaid/exchange"],
 ];
 
 const send = (method: string, path: string, user?: string, body: unknown = {}) =>

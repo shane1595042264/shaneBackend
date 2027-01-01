@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { optionalAuth, requireAuth, requireScope } from "@/modules/auth/middleware";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { sniffImageMime } from "@/modules/shared/image-validate";
 import { httpUrlSchema } from "@/modules/shared/outbound-url";
 import {
@@ -108,11 +108,16 @@ const coursesWriteLimit = createPATRateLimit({
   limitPerMinute: 60,
 });
 // SHAN-721: every recital can be a model call, and an exam can hold dozens,
-// so a PAT gets its own budget for each. A person typing will not come near it.
-const reciteLimit = createPATRateLimit({ bucket: "courses-recite", limitPerMinute: 60 });
-const examLimit = createPATRateLimit({ bucket: "courses-exam", limitPerMinute: 10 });
+// so an account gets its own budget for each, browser sessions included. A
+// person typing will not come near it.
+const reciteLimit = createPaidRateLimit({ bucket: "courses-recite", limitPerMinute: 60, limitPerDay: 500 });
+const examLimit = createPaidRateLimit({ bucket: "courses-exam", limitPerMinute: 10, limitPerDay: 30 });
 // SHAN-723: a submission is a long model read of the whole course.
-const reviewLimit = createPATRateLimit({ bucket: "courses-review", limitPerMinute: 5 });
+const reviewLimit = createPaidRateLimit({ bucket: "courses-review", limitPerMinute: 5, limitPerDay: 30 });
+// Adding a deck, or reading it again, sends the page to a model.
+const classifyLimit = createPaidRateLimit({ bucket: "courses-classify", limitPerMinute: 10, limitPerDay: 50 });
+// Saving a certified course's lessons sends the new version to the reviewer.
+const lessonsLimit = createPaidRateLimit({ bucket: "courses-lessons", limitPerMinute: 60, limitPerDay: 500 });
 
 type Vars = { Variables: { userId: string | null; tokenScopes: string[] | null } };
 export const coursesRoutes = new Hono<Vars>();
@@ -452,6 +457,7 @@ coursesRoutes.post(
   requireAuth,
   requireScope("entries:write"),
   coursesWriteLimit,
+  classifyLimit,
   zValidator("json", createBody),
   async (c) => {
     const userId = c.get("userId") as string;
@@ -570,6 +576,7 @@ coursesRoutes.post(
   requireAuth,
   requireScope("entries:write"),
   coursesWriteLimit,
+  classifyLimit,
   zValidator("param", idParam),
   async (c) => {
     const userId = c.get("userId") as string;
@@ -677,6 +684,7 @@ coursesRoutes.put(
   requireAuth,
   requireScope("entries:write"),
   coursesWriteLimit,
+  lessonsLimit,
   zValidator("param", idParam),
   async (c) => {
     const userId = c.get("userId") as string;

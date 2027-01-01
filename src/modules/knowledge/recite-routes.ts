@@ -5,7 +5,7 @@ import { db } from "@/db/client";
 import { vocabWords } from "@/db/schema";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { trimmedOptional, trimmedRequired, uuidId } from "@/modules/shared/validators";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { upsertLocation } from "@/modules/practice/locations-repo";
@@ -35,10 +35,14 @@ export const reciteRoutes = new Hono();
 const MAX_DECK = 500;
 
 const deckRateLimit = createPATRateLimit({ bucket: "knowledge-recite-deck", limitPerMinute: 30 });
-// Every attempt can be a model call, so a PAT gets a budget; a person typing
-// answers will not come near it. JWTs pass uncounted, as everywhere. A dance
+// Every attempt can be a model call, so the account gets a budget, browser
+// sessions included; a person typing answers will not come near it. A dance
 // mark is recite's analogue of a typed pass, so it spends from the same budget.
-const attemptRateLimit = createPATRateLimit({ bucket: "knowledge-recite-attempts", limitPerMinute: 60 });
+const attemptRateLimit = createPaidRateLimit({
+  bucket: "knowledge-recite-attempts",
+  limitPerMinute: 60,
+  limitPerDay: 1000,
+});
 
 const deckSchema = z
   .object({

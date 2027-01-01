@@ -41,8 +41,8 @@ Response is always `{ entries: Entry[] }`. Partial-batch failures return `207 Mu
 
 - Requires either a JWT (browser cookie/localStorage path) or a PAT with the `knowledge:write` scope. Anonymous → 401.
 - JWTs bypass scope checks (the existing convention in `modules/auth/middleware.ts`).
-- Per-PAT rate limit: 30/min single, 5/min batch, separate buckets. JWTs bypass.
-- Every other knowledge write is limited per PAT too (SHAN-604): card create/edit/delete/bulk-delete and connection create/delete share one 30/min bucket (`knowledge-entries-write`), enrich has its own 10/min one (`knowledge-enrich`, one LLM call per request), comments have their own 30/min one (`knowledge-comments-write`). A new write route here takes one of these; `tests/modules/knowledge/write-rate-limits.test.ts` lists them.
+- Ingest limit, per account with browser sessions counted: 30/min single, 5/min batch, separate buckets.
+- Every other knowledge write is limited per PAT too (SHAN-604): card create/edit/delete/bulk-delete and connection create/delete share one 30/min bucket (`knowledge-entries-write`), enrich has its own 10/min one (`knowledge-enrich`, one LLM call per request, per account with browser sessions counted; `POST /entries` also takes `card-create-ai` for the same reason), comments have their own 30/min one (`knowledge-comments-write`). A new write route here takes one of these; `tests/modules/knowledge/write-rate-limits.test.ts` lists them.
 - Recite has its own two: the deck 30/min (`knowledge-recite-deck`), and typed attempts 60/min (`knowledge-recite-attempts`, since an attempt can be a model call), which dance marks share: a mark is recite's analogue of a typed pass.
 - `c.get("tokenId")` is set in middleware and logged per-request — useful for tracing which client ingested what.
 

@@ -10,7 +10,7 @@ import { withVocabKeyLock, type Tx } from "./key-lock";
 import { vocabEditStamp } from "./edit-stamp";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { likeContains } from "@/modules/shared/like";
 import {
   trimmedRequired,
@@ -30,10 +30,14 @@ const writesRateLimit = createPATRateLimit({
   bucket: "vocabulary-writes",
   limitPerMinute: 30,
 });
-const enrichRateLimit = createPATRateLimit({
+const enrichRateLimit = createPaidRateLimit({
   bucket: "vocabulary-enrich",
   limitPerMinute: 10,
+  limitPerDay: 200,
 });
+// A new word is enriched by the model unless the caller turns that off. Same
+// budget as POST /api/knowledge/entries, which makes the same card.
+const createAiLimit = createPaidRateLimit({ bucket: "card-create-ai", limitPerMinute: 30, limitPerDay: 500 });
 
 const uuidParamSchema = z.object({
   id: uuidId("Invalid UUID"),
@@ -165,6 +169,7 @@ vocabularyRoutes.post(
   requireScope("knowledge:write"),
   requireSiteOwner,
   writesRateLimit,
+  createAiLimit,
   zValidator("json", createWordSchema),
   async (c) => {
     const body = c.req.valid("json");

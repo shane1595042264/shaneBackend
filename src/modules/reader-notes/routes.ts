@@ -8,6 +8,7 @@ import { anchorSchema, noteMetaSchema } from "@/modules/ai/note-schemas";
 import { isSiteOwner } from "@/modules/courses/repo";
 import { queueNoteForKnowledge } from "@/modules/knowledge/ingest";
 import { stampIfChanged } from "@/modules/shared/edit-stamp";
+import { createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { uuidId } from "@/modules/shared/validators";
 import { zValidator } from "@/modules/shared/zod-validator";
 
@@ -52,7 +53,10 @@ const createBody = z
   })
   .strict();
 
-readerNotesRoutes.post("/", zValidator("json", createBody), async (c) => {
+// A pinned note by the site owner is also read by the model (knowledge/ingest).
+const noteCardLimit = createPaidRateLimit({ bucket: "notes-to-cards", limitPerMinute: 30, limitPerDay: 500 });
+
+readerNotesRoutes.post("/", noteCardLimit, zValidator("json", createBody), async (c) => {
   const userId = c.get("userId") as string;
   const body = c.req.valid("json");
   if (body.parentId) {

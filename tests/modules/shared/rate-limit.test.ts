@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { Hono } from "hono";
 import {
   createPATRateLimit,
+  createPaidRateLimit,
   __resetRateLimitBuckets,
 } from "@/modules/shared/rate-limit";
 
@@ -75,5 +76,50 @@ describe("createPATRateLimit", () => {
     expect((await app.request("/ping", { headers })).status).toBe(429);
     vi.setSystemTime(new Date("2026-05-16T17:01:01Z"));
     expect((await app.request("/ping", { headers })).status).toBe(200);
+  });
+});
+
+describe("createPaidRateLimit", () => {
+  function paidApp(opts: { limitPerMinute: number; limitPerDay: number }) {
+    const app = new Hono<{ Variables: { userId: string | null } }>();
+    app.use("*", async (c, next) => {
+      c.set("userId", c.req.header("X-Test-User") ?? null);
+      await next();
+    });
+    app.use("*", createPaidRateLimit({ bucket: "paid-test", ...opts }));
+    app.get("/ping", (c) => c.text("ok"));
+    return (user?: string) => app.request("/ping", { headers: user ? { "X-Test-User": user } : {} });
+  }
+
+  it("counts an account by the minute, then lets it back in", async () => {
+    vi.useFakeTimers();
+    const ping = paidApp({ limitPerMinute: 2, limitPerDay: 10 });
+    await ping("ava");
+    await ping("ava");
+    const blocked = await ping("ava");
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe("60");
+    expect((await ping("ben")).status).toBe(200);
+    vi.advanceTimersByTime(60_000);
+    expect((await ping("ava")).status).toBe(200);
+  });
+
+  it("holds the day's limit across minutes, and a refused call costs nothing", async () => {
+    vi.useFakeTimers();
+    const ping = paidApp({ limitPerMinute: 2, limitPerDay: 3 });
+    await ping("ava");
+    await ping("ava");
+    expect((await ping("ava")).status).toBe(429); // the minute, not counted
+    vi.advanceTimersByTime(60_000);
+    expect((await ping("ava")).status).toBe(200);
+    const blocked = await ping("ava");
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThan(80_000);
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    expect((await ping("ava")).status).toBe(200);
+  });
+
+  it("refuses a caller with no account", async () => {
+    expect((await paidApp({ limitPerMinute: 2, limitPerDay: 3 })()).status).toBe(401);
   });
 });

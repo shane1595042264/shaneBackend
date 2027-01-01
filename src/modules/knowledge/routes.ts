@@ -18,7 +18,7 @@ import { reciteRoutes } from "./recite-routes";
 import { buildTermIndex, MAX_TERMS } from "./terms";
 import { optionalAuth, requireAuth, requireScope } from "@/modules/auth/middleware";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
-import { createPATRateLimit } from "@/modules/shared/rate-limit";
+import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-limit";
 import {
   trimmedRequired,
   trimmedOptional,
@@ -122,13 +122,15 @@ function normalizeSourceInput(input: SingleNoteInput["source"]): CallerSource | 
   };
 }
 
-const singleRateLimit = createPATRateLimit({
+const singleRateLimit = createPaidRateLimit({
   bucket: "knowledge-notes-single",
   limitPerMinute: 30,
+  limitPerDay: 500,
 });
-const batchRateLimit = createPATRateLimit({
+const batchRateLimit = createPaidRateLimit({
   bucket: "knowledge-notes-batch",
   limitPerMinute: 5,
+  limitPerDay: 50,
 });
 // POST /entries shares the same vocabWords table as /notes but is a manual
 // single-row create (no LLM classification — optional enrichment is the same
@@ -144,10 +146,13 @@ const entriesWriteRateLimit = createPATRateLimit({
 // every call, so it gets the tight bucket the vocabulary copy has had since
 // SHAN-310; comments get their own, like journal and blog, so a chatty
 // commenter cannot lock out card edits.
-const enrichRateLimit = createPATRateLimit({
+const enrichRateLimit = createPaidRateLimit({
   bucket: "knowledge-enrich",
   limitPerMinute: 10,
+  limitPerDay: 200,
 });
+// A new card is enriched by the model unless the caller turns that off.
+const createAiLimit = createPaidRateLimit({ bucket: "card-create-ai", limitPerMinute: 30, limitPerDay: 500 });
 const commentsWriteRateLimit = createPATRateLimit({
   bucket: "knowledge-comments-write",
   limitPerMinute: 30,
@@ -421,6 +426,7 @@ knowledgeRoutes.post(
   requireScope("knowledge:write"),
   requireSiteOwner,
   entriesWriteRateLimit,
+  createAiLimit,
   zValidator("json", createWordSchema),
   async (c) => {
   const body = c.req.valid("json");

@@ -38,7 +38,13 @@ For a call a person is actively waiting on (knowledge recite grading): Groq `gpt
 
 Pass `noFallback: true` to bypass the chain and throw on Anthropic failure directly. Useful for tests or when you specifically need Anthropic and don't want a different model's output to silently take over.
 
+## `rate-limit.ts` — `createPaidRateLimit`
+
+For every route that can spend the site owner's money or quota: a language model, Plaid, Unsplash. It counts browser sessions as well as PATs, per account (`userId`), with `limitPerMinute` and `limitPerDay`. Mount it after `requireAuth`; with no `userId` it answers 401. Same in-memory caveat as below, so a deploy also resets the day's count. `tests/modules/shared/paid-limits.test.ts` lists the routes, and fails when a new file starts calling a paid service.
+
 ## `rate-limit.ts` — `createPATRateLimit`
+
+For writes that cost nothing but a row.
 
 Per-PAT, per-bucket, in-memory rolling 60s rate limiter. Factory takes `{ bucket, limitPerMinute }` and returns a Hono middleware.
 

@@ -155,13 +155,13 @@ describe("journal write rate limits (per PAT)", () => {
     expect(blocked.headers.get("Retry-After")).toBe("60");
   });
 
-  it("JWT requests with no tokenId bypass the limiter regardless of count", async () => {
+  it("a browser session is counted too: a note can be a model call", async () => {
     mockGetByDate.mockResolvedValue(ENTRY);
     mockCreateComment.mockResolvedValue({ id: "c1" });
     const headers = jwtHeaders();
     const body = JSON.stringify({ content: "hello" });
 
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 30; i++) {
       const res = await app.request("/api/journal/entries/2026-04-29/comments", {
         method: "POST",
         headers,
@@ -169,9 +169,11 @@ describe("journal write rate limits (per PAT)", () => {
       });
       expect(res.status).toBe(201);
     }
+    const blocked = await app.request("/api/journal/entries/2026-04-29/comments", { method: "POST", headers, body });
+    expect(blocked.status).toBe(429);
   });
 
-  it("isolates bucket per PAT id so one client doesn't lock out another", async () => {
+  it("isolates the bucket per account", async () => {
     mockGetByDate.mockResolvedValue(ENTRY);
     mockCreateComment.mockResolvedValue({ id: "c1" });
     const body = JSON.stringify({ content: "hi" });
@@ -191,10 +193,10 @@ describe("journal write rate limits (per PAT)", () => {
     });
     expect(alphaBlocked.status).toBe(429);
 
-    // A different PAT keeps its own counter.
+    // A different account keeps its own counter.
     const beta = await app.request("/api/journal/entries/2026-04-29/comments", {
       method: "POST",
-      headers: patHeaders("pat-beta"),
+      headers: { ...patHeaders("pat-beta"), "X-Test-User": "u-other" },
       body,
     });
     expect(beta.status).toBe(201);

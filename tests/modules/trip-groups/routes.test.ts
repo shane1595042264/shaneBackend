@@ -172,6 +172,9 @@ vi.mock("@/modules/auth/middleware", async (importOriginal) => {
 });
 
 import { tripGroupsRoutes } from "@/modules/trip-groups/routes";
+import { __resetRateLimitBuckets } from "@/modules/shared/rate-limit";
+
+beforeEach(() => __resetRateLimitBuckets());
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -286,6 +289,7 @@ describe("GET /api/trip-groups/:slug", () => {
       headers: { "X-Test-User": USER_B },
     });
     expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain(GROUP_ID);
   });
 
   it("returns detail for a member", async () => {
@@ -308,43 +312,60 @@ describe("GET /api/trip-groups/:slug", () => {
     expect(body.group.ideas).toHaveLength(1);
     expect(body.group.ideas[0].body).toBe("Visit Shibuya");
     expect(body.group.isOwner).toBe(false);
+    expect(body.group.inviteCode).toBe(GROUP_ID);
   });
 });
 
 describe("POST /api/trip-groups/:slug/join", () => {
-  it("reports joined=true on first join", async () => {
+  const join = (body: unknown, user = USER_B) =>
+    app.request(`/api/trip-groups/${SLUG}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Test-User": user },
+      body: JSON.stringify(body),
+    });
+
+  it("lets in someone with the group's invite code", async () => {
     mockGetGroupBySlug.mockResolvedValue(groupRow);
+    mockIsMember.mockResolvedValue(false);
     mockAddMember.mockResolvedValue(true);
-    const res = await app.request(`/api/trip-groups/${SLUG}/join`, {
-      method: "POST",
-      headers: { "X-Test-User": USER_B },
-    });
+    const res = await join({ inviteCode: GROUP_ID });
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.joined).toBe(true);
-    expect(body.alreadyMember).toBe(false);
+    expect(await res.json()).toMatchObject({ joined: true, alreadyMember: false });
+    expect(mockAddMember).toHaveBeenCalledWith(GROUP_ID, USER_B);
   });
 
-  it("reports alreadyMember=true on duplicate join", async () => {
+  it.each([{}, { inviteCode: "" }, { inviteCode: SLUG }, { inviteCode: "99999999-9999-4999-8999-999999999999" }])(
+    "refuses someone who only knows the address: %j",
+    async (body) => {
+      mockGetGroupBySlug.mockResolvedValue(groupRow);
+      mockIsMember.mockResolvedValue(false);
+      const res = await join(body);
+      expect(res.status).toBe(403);
+      // The refusal must not hand over the code or the title.
+      const text = await res.text();
+      expect(text).not.toContain(GROUP_ID);
+      expect(text).not.toContain(groupRow.title);
+      expect(mockAddMember).not.toHaveBeenCalled();
+    },
+  );
+
+  it("gives a missing group the same answer", async () => {
+    mockIsMember.mockResolvedValue(false);
     mockGetGroupBySlug.mockResolvedValue(groupRow);
-    mockAddMember.mockResolvedValue(false);
-    const res = await app.request(`/api/trip-groups/${SLUG}/join`, {
-      method: "POST",
-      headers: { "X-Test-User": USER_A },
-    });
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.joined).toBe(false);
-    expect(body.alreadyMember).toBe(true);
+    const real = await (await join({})).json();
+    mockGetGroupBySlug.mockResolvedValue(null);
+    const missing = await join({});
+    expect(missing.status).toBe(403);
+    expect(await missing.json()).toEqual(real);
   });
 
-  it("returns 404 for missing slug", async () => {
-    mockGetGroupBySlug.mockResolvedValue(null);
-    const res = await app.request(`/api/trip-groups/${SLUG}/join`, {
-      method: "POST",
-      headers: { "X-Test-User": USER_A },
-    });
-    expect(res.status).toBe(404);
+  it("reports alreadyMember=true to a member, with no code needed", async () => {
+    mockGetGroupBySlug.mockResolvedValue(groupRow);
+    mockIsMember.mockResolvedValue(true);
+    mockAddMember.mockResolvedValue(false);
+    const res = await join({}, USER_A);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ joined: false, alreadyMember: true });
   });
 });
 

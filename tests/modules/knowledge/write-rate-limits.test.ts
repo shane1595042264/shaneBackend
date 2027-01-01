@@ -155,13 +155,10 @@ describe("POST /api/knowledge/entries/:id/enrich rate limit (SHAN-604)", () => {
     expect(mockEnrich).not.toHaveBeenCalled();
   });
 
-  it("counts each PAT separately", async () => {
-    await sendTimes(enrich, 10, "tok-a");
-    expect((await send(enrich, "tok-b")).status).toBe(404);
-  });
-
-  it("never limits a browser session", async () => {
-    await sendTimes(enrich, 15, null);
+  it("counts an account's tokens and browser sessions together", async () => {
+    await sendTimes(enrich, 5, "tok-a");
+    await sendTimes(enrich, 5, null);
+    expect((await send(enrich, "tok-b")).status).toBe(429);
   });
 
   it("does not share a bucket with card writes", async () => {
@@ -248,8 +245,9 @@ describe("recite attempt and dance mark rate limit", () => {
     expect((await send(reciteAttempts["POST /entries/:id/dance"])).status).toBe(429);
   });
 
-  it("never limits a browser session", async () => {
-    await sendTimes(reciteAttempts["POST /entries/:id/dance"], 65, null);
+  it("limits a browser session too", async () => {
+    await sendTimes(reciteAttempts["POST /entries/:id/dance"], 60, null);
+    expect((await send(reciteAttempts["POST /entries/:id/recite"], null)).status).toBe(429);
   });
 
   it("does not share a bucket with the deck or card writes", async () => {
