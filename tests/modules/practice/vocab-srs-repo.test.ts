@@ -9,6 +9,7 @@ const {
   mockUpdate,
   mockSet,
   mockGetSettings,
+  mockIsSiteOwner,
 } = vi.hoisted(() => ({
   mockSelectLimit: vi.fn(),
   mockSelectFor: vi.fn(),
@@ -18,6 +19,7 @@ const {
   mockUpdate: vi.fn(),
   mockSet: vi.fn(),
   mockGetSettings: vi.fn(),
+  mockIsSiteOwner: vi.fn(),
 }));
 
 vi.mock("@/db/client", () => {
@@ -70,6 +72,8 @@ vi.mock("@/modules/practice/settings-repo", () => ({
   getSettings: (...a: unknown[]) => mockGetSettings(...a),
 }));
 
+vi.mock("@/modules/courses/repo", () => ({ isSiteOwner: mockIsSiteOwner }));
+
 import { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { applyReview } from "@/modules/practice/vocab-srs-repo";
@@ -87,6 +91,7 @@ const baseInput = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockIsSiteOwner.mockResolvedValue(true);
   mockGetSettings.mockResolvedValue({
     vocabIntervalL1Days: 1,
     vocabIntervalL2Days: 3,
@@ -121,6 +126,18 @@ describe("applyReview", () => {
     // SHAN-556: the card read-modify-write holds a row lock in a transaction.
     expect(mockTransaction).toHaveBeenCalledTimes(1);
     expect(mockSelectFor).toHaveBeenCalledWith("update");
+  });
+
+  // Anyone signed in can practice; the card is public and the owner's.
+  it("keeps a stranger's memorized word in their own record and off the card", async () => {
+    mockIsSiteOwner.mockResolvedValue(false);
+    mockSelectLimit.mockResolvedValueOnce([{ level: 2, dueAt: NOW, memorizedAt: null, reps: 4, lapses: 0 }]);
+    const res = await applyReview({ ...baseInput, userId: "stranger", grade: "remember" });
+    expect(mockIsSiteOwner).toHaveBeenCalledWith("stranger");
+    expect(res).toMatchObject({ level: 3, memorized: true, longTermMemorized: false });
+    expect(mockUpsert).toHaveBeenCalledTimes(1);
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it("level 2 + remember when card already at 6 locations → long-term memorized flips", async () => {

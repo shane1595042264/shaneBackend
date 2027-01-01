@@ -4,12 +4,19 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
+import { OPEN_WRITES } from "./open-writes";
+
 const { dbTouched, isSiteOwner } = vi.hoisted(() => ({
   dbTouched: vi.fn(),
   isSiteOwner: vi.fn(async (id: string) => id === "owner"),
 }));
 
+vi.mock("@/cron/ingest", () => ({ ingestActivities: vi.fn() }));
+vi.mock("@/modules/shared/llm", () => ({ generateText: vi.fn() }));
 vi.mock("@/db/client", () => ({
+  getPool: vi.fn(),
+  getDb: () => ({}),
+  pool: {},
   db: new Proxy({}, {
     get: (_t, prop) => () => {
       dbTouched(prop);
@@ -17,8 +24,11 @@ vi.mock("@/db/client", () => ({
     },
   }),
 }));
-vi.mock("@/modules/courses/repo", () => ({ isSiteOwner }));
-vi.mock("@/modules/auth/middleware", () => {
+vi.mock("@/modules/courses/repo", async (original) => ({
+  ...(await original<typeof import("@/modules/courses/repo")>()),
+  isSiteOwner,
+}));
+vi.mock("@/modules/auth/middleware", async (original) => {
   const signIn = (required: boolean) => async (c: any, next: any) => {
     const user = c.req.header("X-Test-User") ?? null;
     if (required && !user) return c.json({ error: "Authentication required" }, 401);
@@ -29,6 +39,7 @@ vi.mock("@/modules/auth/middleware", () => {
   };
   const pass = () => async (_c: any, next: any) => { await next(); };
   return {
+    ...(await original<typeof import("@/modules/auth/middleware")>()),
     requireAuth: signIn(true),
     optionalAuth: signIn(false),
     requireScope: pass,
@@ -43,13 +54,17 @@ const { knowledgeRoutes } = await import("@/modules/knowledge/routes");
 const { vocabularyRoutes } = await import("@/modules/vocabulary/routes");
 const { scoreboardRoutes } = await import("@/modules/scoreboard/routes");
 const { tripsRoutes } = await import("@/modules/trips/routes");
+const { practiceRoutes } = await import("@/modules/practice/routes");
+const { requireSiteOwner } = await import("@/modules/auth/site-owner");
+const { default: site } = await import("@/app");
 
 const app = new Hono()
   .route("/blog", blogRoutes)
   .route("/knowledge", knowledgeRoutes)
   .route("/vocabulary", vocabularyRoutes)
   .route("/scoreboard", scoreboardRoutes)
-  .route("/trips", tripsRoutes);
+  .route("/trips", tripsRoutes)
+  .route("/practice", practiceRoutes);
 app.onError((_e, c) => c.json({ error: "past the gate" }, 500));
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -66,6 +81,11 @@ const WRITES: [string, string][] = [
   ["POST", `/knowledge/entries/${ID}/enrich`],
   ["POST", "/knowledge/connections"],
   ["DELETE", `/knowledge/connections/${ID}`],
+  ["POST", "/knowledge/recite/deck"],
+  ["POST", `/knowledge/entries/${ID}/recite`],
+  ["POST", `/knowledge/entries/${ID}/dance`],
+  ["PUT", `/practice/prescriptions/${ID}`],
+  ["DELETE", `/practice/prescriptions/${ID}`],
   ["POST", "/vocabulary/words"],
   ["PUT", `/vocabulary/words/${ID}`],
   ["DELETE", `/vocabulary/words/${ID}`],
@@ -124,18 +144,28 @@ describe("only the site's owner writes public pages", () => {
     expect(dbTouched).toHaveBeenCalled();
   });
 
-  // A new write route on these modules has to be added above, and so gated.
-  it("covers every write except comments, reactions and the caller's own recall records", () => {
-    const open = /comments|reactions|recite|\/dance$|memor/;
+  // The whole app, every module. A new write route fails here until it carries
+  // requireSiteOwner or has a line, with its reason, in open-writes.ts.
+  it("every write route in the app is owner-only or open on purpose", () => {
+    const gated = new Map<string, boolean>();
+    for (const r of site.routes) {
+      if (r.method === "GET") continue;
+      // app.use() and app.all() both register as ALL. Only middleware takes next.
+      if (r.method === "ALL" && r.handler.length > 1) continue;
+      const key = `${r.method} ${r.path}`;
+      gated.set(key, (gated.get(key) ?? false) || (r.handler as unknown) === requireSiteOwner);
+    }
+    const ownerOnly = [...gated].filter(([, g]) => g).map(([k]) => k);
+    const open = [...gated].filter(([, g]) => !g).map(([k]) => k);
+    expect(open.sort()).toEqual(Object.keys(OPEN_WRITES).sort());
+    for (const [route, why] of Object.entries(OPEN_WRITES)) {
+      expect(why.trim().length, route).toBeGreaterThan(10);
+      expect(why, route).not.toContain("\n");
+    }
+    // And each owner-only one is exercised above, through its real route.
     const shape = (p: string) => p.replace(/\/$/, "").replace(/:\w+/g, ":x");
-    const registered = new Set(
-      app.routes
-        .filter((r) => !["GET", "ALL"].includes(r.method) && !open.test(r.path))
-        .map((r) => `${r.method} ${shape(r.path)}`),
+    expect(ownerOnly.map((k) => shape(k.replace("/api/", "/"))).sort()).toEqual(
+      WRITES.map(([m, p]) => `${m} ${shape(p.replaceAll(ID, ":id").replace(/a-(post|trip)/, ":slug"))}`).sort(),
     );
-    const covered = new Set(
-      WRITES.map(([m, p]) => `${m} ${shape(p.replaceAll(ID, ":id").replace(/a-(post|trip)/, ":slug"))}`),
-    );
-    expect([...registered].sort()).toEqual([...covered].sort());
   });
 });

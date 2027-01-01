@@ -9,7 +9,7 @@
 // the same version again kicks it at once. Nothing but a real verdict ever
 // rejects a course.
 
-import { getCourseById } from "./repo";
+import { getCourseById, isSiteOwner } from "./repo";
 import { getContent } from "./content-repo";
 import { contentHash, reviewCourse } from "./review";
 import {
@@ -45,6 +45,9 @@ export async function runReview(id: string): Promise<ReviewRow | null> {
       !course ||
       !content ||
       course.visibility === "private" ||
+      // Only the site owner's courses are certified. A submission queued before
+      // that rule, or by a course that changed hands, ends here.
+      !(await isSiteOwner(course.userId)) ||
       contentHash(content.content) !== review.contentHash
     ) {
       await finishReview(id, { status: "superseded" });

@@ -33,7 +33,7 @@ vi.mock("@/db/schema", () => ({
 }));
 
 vi.mock("@/modules/journal/access-repo", () => ({
-  ownerEmail: () => "owner@example.com",
+  isOwnerEmail: (email: string) => email === "owner@example.com",
 }));
 
 vi.mock("drizzle-orm", () => {
@@ -104,6 +104,7 @@ import {
   getCourseById,
   slugTaken,
   isSiteOwner,
+  courseAuthors,
   updateCourse,
   deleteCourse,
   upsertRating,
@@ -197,8 +198,8 @@ describe("listCourses visibility (SHAN-617)", () => {
 });
 
 describe("isSiteOwner", () => {
-  it("matches the owner email case- and whitespace-insensitively", async () => {
-    mockSelect.mockReturnValue(chain([{ email: " Owner@Example.com " }]));
+  it("is true for the owner's account", async () => {
+    mockSelect.mockReturnValue(chain([{ email: "owner@example.com" }]));
     await expect(isSiteOwner("shane")).resolves.toBe(true);
   });
   it("is false for anyone else and for an unknown user", async () => {
@@ -206,6 +207,19 @@ describe("isSiteOwner", () => {
     await expect(isSiteOwner("u1")).resolves.toBe(false);
     mockSelect.mockReturnValue(chain([]));
     await expect(isSiteOwner("ghost")).resolves.toBe(false);
+  });
+});
+
+describe("courseAuthors", () => {
+  it("names each course's author, and says which are the site owner's", async () => {
+    mockSelect.mockReturnValue(chain([
+      { courseId: "c1", name: "Shane", email: "owner@example.com" },
+      { courseId: "c2", name: "  ", email: "ava@example.com" },
+    ]));
+    await expect(courseAuthors(["c1", "c2"])).resolves.toEqual([
+      { courseId: "c1", name: "Shane", isSiteOwner: true },
+      { courseId: "c2", name: null, isSiteOwner: false },
+    ]);
   });
 });
 

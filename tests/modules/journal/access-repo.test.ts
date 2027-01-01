@@ -67,6 +67,7 @@ import {
   hasJournalAccess,
   isOwner,
   ownerEmail,
+  isOwnerEmail,
   rejectRequest,
   revokeAccess,
 } from "@/modules/journal/access-repo";
@@ -299,5 +300,12 @@ describe("approveRequest / rejectRequest", () => {
   it("reject returns the decided row", async () => {
     mockUpdate.mockReturnValue(chain([{ id: "r1", status: "rejected" }]));
     expect(await rejectRequest("r1", "owner-1")).toMatchObject({ status: "rejected" });
+  });
+});
+
+describe("isOwnerEmail", () => {
+  it("ignores case and surrounding spaces, and nothing else", () => {
+    expect(isOwnerEmail(` ${ownerEmail().toUpperCase()} `)).toBe(true);
+    expect(isOwnerEmail(`x${ownerEmail()}`)).toBe(false);
   });
 });

@@ -414,7 +414,7 @@ describe("POST /api/knowledge/entries/:id/recite", () => {
     expect(mockTransaction).not.toHaveBeenCalled();
   });
 
-  it("lets anyone signed in recite a legacy ownerless card", async () => {
+  it("lets the owner recite a legacy ownerless card", async () => {
     cardIs(card({ createdBy: null }));
     mockJudge.mockResolvedValue({ correct: false, score: 10, feedback: "Not quite.", judge: "ai" });
     expect((await attempt({})).status).toBe(200);

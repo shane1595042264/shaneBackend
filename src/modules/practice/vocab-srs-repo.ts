@@ -5,6 +5,7 @@ import { getSettings } from "./settings-repo";
 import { applyGrade, type SrsState } from "./vocab-srs";
 import { applyLocationDelta, computeLongTermMemorized } from "@/modules/knowledge/memorization";
 import { vocabEditStamp } from "@/modules/vocabulary/edit-stamp";
+import { isSiteOwner } from "@/modules/courses/repo";
 
 export interface ApplyReviewInput {
   userId: string;
@@ -26,8 +27,8 @@ export interface ApplyReviewResult {
 
 /**
  * Apply one grade to the (user, item, location) SRS row: upsert the state via
- * the pure transition, append the append-only review log, and — on crossing
- * into "memorized" (level = levelToMemorize) — feed SHAN-339 by adding the
+ * the pure transition, append the append-only review log, and — when the site
+ * owner crosses into "memorized" (level = levelToMemorize) — feed SHAN-339 by adding the
  * location to the shared card's memorization_locations and recomputing
  * long_term_memorized. See docs/superpowers/specs/2026-07-24-vocab-practice-mode-design.md.
  */
@@ -112,7 +113,9 @@ export async function applyReview(input: ApplyReviewInput): Promise<ApplyReviewR
   //    SHAN-556: read and write under a row lock. Without it, a concurrent edit
   //    of the card's locations (the knowledge panel, or another review) could
   //    land between the read and the write and one of the two would be lost.
-  if (t.justMemorized) {
+  //    The site owner's reviews only: the card and its places are public, and
+  //    anyone signed in can practice it. Everyone keeps their own SRS row above.
+  if (t.justMemorized && (await isSiteOwner(input.userId))) {
     longTermMemorized = await db.transaction(async (tx) => {
       const [card] = await tx
         .select({ locations: vocabWords.memorizationLocations })

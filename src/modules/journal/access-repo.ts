@@ -29,6 +29,10 @@ export function ownerEmail(): string {
   return (process.env.JOURNAL_OWNER_EMAIL || "a1595042264@gmail.com").trim().toLowerCase();
 }
 
+export function isOwnerEmail(email: string): boolean {
+  return email.trim().toLowerCase() === ownerEmail();
+}
+
 /**
  * Ensure the configured owner has an owner row. Called from getAccessFor so
  * the membership table self-heals: even on a fresh database, the first time

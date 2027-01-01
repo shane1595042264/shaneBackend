@@ -52,6 +52,10 @@ vi.mock("@/modules/practice/settings-repo", () => ({
 
 // X-Test-Token presence flips the request from "JWT" to "PAT" by setting
 // tokenId. The real limiter only counts when tokenId is non-null.
+// The gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
 vi.mock("@/modules/auth/middleware", () => ({
   optionalAuth: async (c: any, next: any) => {
     c.set("userId", c.req.header("X-Test-User") ?? null);

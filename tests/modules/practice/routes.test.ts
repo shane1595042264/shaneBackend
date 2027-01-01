@@ -19,6 +19,10 @@ vi.mock("@/modules/practice/generator", () => ({ generateSessionItems: mocks.gen
 vi.mock("@/modules/practice/items-repo", () => ({ listPracticeableItems: mocks.items.listPracticeable, getItemProgressDetail: mocks.items.getProgress }));
 vi.mock("@/modules/practice/settings-repo", () => ({ getSettings: mocks.settings.get, updateSettings: mocks.settings.update }));
 
+// The gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
 vi.mock("@/modules/auth/middleware", () => ({
   optionalAuth: async (c: any, next: any) => { c.set("userId", c.req.header("X-Test-User") ?? null); c.set("tokenScopes", null); await next(); },
   requireAuth: async (c: any, next: any) => { const u = c.req.header("X-Test-User"); if (!u) return c.json({ error: "auth" }, 401); c.set("userId", u); c.set("tokenScopes", null); await next(); },
@@ -61,7 +65,7 @@ describe("PUT /prescriptions/:itemId", () => {
     expect(res.status).toBe(403);
     expect(mocks.prescriptions.upsert).not.toHaveBeenCalled();
   });
-  it("lets anyone configure a legacy ownerless card", async () => {
+  it("lets the owner configure a legacy ownerless card", async () => {
     mocks.prescriptions.owner.mockResolvedValue({ createdBy: null });
     mocks.prescriptions.upsert.mockResolvedValue({ id: "p1", itemId: UUID, setMode: "reps", setSize: 5, restSeconds: 30 });
     const res = await put("u1");

@@ -21,6 +21,8 @@ import {
   type CourseRow,
   type CourseViewer,
   isSiteOwner,
+  courseAuthors,
+  type CourseAuthor,
   createCourse,
   listCourses,
   getCourseById,
@@ -232,6 +234,7 @@ interface CourseMeta {
   count: number;
   commentCount: number;
   myStars: number | null;
+  author: { name: string | null; isSiteOwner: boolean };
 }
 
 function coverUrlFor(courseId: string, coverUpdatedAt: Date | null): string | null {
@@ -253,6 +256,7 @@ function serializeCourse(row: CourseRow, meta: CourseMeta) {
     visibility: row.visibility,
     certified: row.certified,
     ownerId: row.userId,
+    author: meta.author,
     coverUrl: coverUrlFor(row.id, meta.coverUpdatedAt),
     rating: { average: meta.average, count: meta.count },
     commentCount: meta.commentCount,
@@ -265,6 +269,13 @@ function serializeCourse(row: CourseRow, meta: CourseMeta) {
   };
 }
 
+// An author who cannot be read is somebody unnamed, never the site's owner.
+const UNKNOWN_AUTHOR = { name: null, isSiteOwner: false };
+
+function authorOf(a: CourseAuthor | undefined) {
+  return a ? { name: a.name, isSiteOwner: a.isSiteOwner } : UNKNOWN_AUTHOR;
+}
+
 const EMPTY_META: CourseMeta = {
   coverUpdatedAt: null,
   lessonCount: 0,
@@ -273,15 +284,17 @@ const EMPTY_META: CourseMeta = {
   count: 0,
   commentCount: 0,
   myStars: null,
+  author: UNKNOWN_AUTHOR,
 };
 
 async function metaFor(courseId: string, userId: string | null): Promise<CourseMeta> {
-  const [cover, rating, comments, mine, lessons] = await Promise.all([
+  const [cover, rating, comments, mine, lessons, [author]] = await Promise.all([
     coverMetaFor(courseId),
     ratingSummaryFor(courseId),
     commentCountFor(courseId),
     userId ? myRatingFor(courseId, userId) : Promise.resolve(null),
     contentMetaFor(courseId),
+    courseAuthors([courseId]),
   ]);
   return {
     coverUpdatedAt: cover?.updatedAt ?? null,
@@ -291,6 +304,7 @@ async function metaFor(courseId: string, userId: string | null): Promise<CourseM
     count: rating.count,
     commentCount: comments,
     myStars: mine,
+    author: authorOf(author),
   };
 }
 
@@ -320,6 +334,14 @@ async function canSee(row: CourseRow, userId: string | null): Promise<boolean> {
   if (row.visibility !== "private") return true;
   if (!userId) return false;
   return row.userId === userId || (await isSiteOwner(userId));
+}
+
+/**
+ * Certificates are signed by the site's owner, so a course has to be theirs to
+ * give one, whatever its `certified` flag says.
+ */
+async function issuesCertificates(course: CourseRow): Promise<boolean> {
+  return course.certified && course.visibility !== "private" && (await isSiteOwner(course.userId));
 }
 
 // ---- Public reads --------------------------------------------------------
@@ -374,13 +396,15 @@ coursesRoutes.get("/", optionalAuth, zValidator("query", listQuery), async (c) =
   // (plus covers, ratings and comments) on every load.
   const rows = await listCourses({ limit, cursor, viewer: await viewerFor(userId) });
   const ids = rows.map((r) => r.id);
-  const [covers, ratings, comments, mine, lessons] = await Promise.all([
+  const [covers, ratings, comments, mine, lessons, authors] = await Promise.all([
     coverMeta(ids),
     ratingSummaries(ids),
     commentCounts(ids),
     userId ? myRatings(userId, ids) : Promise.resolve([]),
     contentMeta(ids),
+    courseAuthors(ids),
   ]);
+  const authorBy = new Map(authors.map((a) => [a.courseId, a]));
   const lessonsBy = new Map(lessons.map((r) => [r.courseId, r]));
   const coverBy = new Map(covers.map((r) => [r.courseId, r.updatedAt]));
   const ratingBy = new Map(ratings.map((r) => [r.courseId, r]));
@@ -399,6 +423,7 @@ coursesRoutes.get("/", optionalAuth, zValidator("query", listQuery), async (c) =
         count: ratingBy.get(row.id)?.count ?? 0,
         commentCount: commentBy.get(row.id) ?? 0,
         myStars: mineBy.get(row.id) ?? null,
+        author: authorOf(authorBy.get(row.id)),
       }),
     ),
     nextCursor,
@@ -495,6 +520,7 @@ coursesRoutes.post(
       {
         course: serializeCourse(row, {
           ...EMPTY_META,
+          author: authorOf((await courseAuthors([row.id]))[0]),
           lessonCount: lessons?.stats.lessons ?? 0,
           stepCount: lessons?.stats.steps ?? 0,
         }),
@@ -1043,6 +1069,10 @@ coursesRoutes.post(
     if (!course || course.userId !== userId) {
       return c.json({ error: "Not found" }, 404);
     }
+    // A certificate is signed by the site's owner, so only their courses give one.
+    if (!(await isSiteOwner(userId))) {
+      return c.json({ error: "Only the site owner's courses can issue certificates" }, 403);
+    }
     if (course.visibility === "private") {
       return c.json({ error: "A private course cannot issue certificates; make it public first" }, 400);
     }
@@ -1148,7 +1178,7 @@ coursesRoutes.post(
     }
     const existing = await getCertificateFor(userId, id);
     if (existing) return c.json({ certificate: serializeCertificate(existing, course) });
-    if (!course.certified || course.visibility === "private") {
+    if (!(await issuesCertificates(course))) {
       return c.json({ error: "This course does not issue certificates" }, 409);
     }
     const content = await getContent(id);
@@ -1229,7 +1259,7 @@ type RecallState =
 async function recallState(id: string, userId: string): Promise<RecallState> {
   const course = await getCourseById(id);
   if (!course || !(await canSee(course, userId))) return { ok: false, status: 404, error: "Not found" };
-  const content = course.certified && course.visibility !== "private" ? await getContent(id) : null;
+  const content = (await issuesCertificates(course)) ? await getContent(id) : null;
   if (!content) return { ok: false, status: 404, error: "This course has no recall check" };
   const [progress, exams, result] = await Promise.all([
     listProgress(userId, id),

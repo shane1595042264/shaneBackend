@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   finishReview: vi.fn(),
   stalePendingReviews: vi.fn(),
   getCourseById: vi.fn(),
+  isSiteOwner: vi.fn(),
   getContent: vi.fn(),
   certifyIfLatest: vi.fn(),
 }));
@@ -21,7 +22,7 @@ vi.mock("@/modules/courses/review-repo", () => ({
   stalePendingReviews: m.stalePendingReviews,
   certifyIfLatest: m.certifyIfLatest,
 }));
-vi.mock("@/modules/courses/repo", () => ({ getCourseById: m.getCourseById }));
+vi.mock("@/modules/courses/repo", () => ({ getCourseById: m.getCourseById, isSiteOwner: m.isSiteOwner }));
 vi.mock("@/modules/courses/content-repo", () => ({ getContent: m.getContent }));
 
 import {
@@ -139,12 +140,13 @@ describe("reviewCourse", () => {
 });
 
 describe("runReview", () => {
-  const course = { id: "c1", visibility: "public", certified: false, ...meta };
+  const course = { id: "c1", userId: "shane", visibility: "public", certified: false, ...meta };
   const pending = { id: "r1", courseId: "c1", status: "pending", contentHash: contentHash(content) };
 
   beforeEach(() => {
     m.getReview.mockResolvedValue(pending);
     m.getCourseById.mockResolvedValue(course);
+    m.isSiteOwner.mockImplementation(async (id: string) => id === "shane");
     m.getContent.mockResolvedValue({ content });
     m.finishReview.mockResolvedValue(true);
   });
@@ -182,6 +184,14 @@ describe("runReview", () => {
     warn.mockRestore();
     expect(m.markAttempt).toHaveBeenCalledWith("r1");
     expect(m.finishReview).not.toHaveBeenCalled();
+    expect(m.certifyIfLatest).not.toHaveBeenCalled();
+  });
+
+  it("never reads or certifies a course that is not the site owner's", async () => {
+    m.getCourseById.mockResolvedValue({ ...course, userId: "stranger" });
+    await runReview("r1");
+    expect(m.finishReview).toHaveBeenCalledWith("r1", { status: "superseded" });
+    expect(m.generateText).not.toHaveBeenCalled();
     expect(m.certifyIfLatest).not.toHaveBeenCalled();
   });
 

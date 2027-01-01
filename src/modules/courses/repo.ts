@@ -25,7 +25,7 @@ export type CourseVisibility = (typeof COURSE_VISIBILITIES)[number];
 
 import { and, asc, desc, eq, getTableColumns, inArray, or, sql, type SQL } from "drizzle-orm";
 import { keysetBefore, parseKeysetCursor } from "@/modules/shared/keyset";
-import { ownerEmail } from "@/modules/journal/access-repo";
+import { isOwnerEmail } from "@/modules/journal/access-repo";
 import { db } from "@/db/client";
 import { courseComments, courseCovers, courseRatings, courses, users } from "@/db/schema";
 import { stampIfChanged } from "@/modules/shared/edit-stamp";
@@ -175,7 +175,28 @@ export async function isSiteOwner(userId: string): Promise<boolean> {
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return !!row && row.email.trim().toLowerCase() === ownerEmail();
+  return !!row && isOwnerEmail(row.email);
+}
+
+export interface CourseAuthor {
+  courseId: string;
+  name: string | null;
+  isSiteOwner: boolean;
+}
+
+/** Who made each course, so one by someone else never reads as the owner's. */
+export async function courseAuthors(courseIds: string[]): Promise<CourseAuthor[]> {
+  if (courseIds.length === 0) return [];
+  const rows = await db
+    .select({ courseId: courses.id, name: users.name, email: users.email })
+    .from(courses)
+    .innerJoin(users, eq(users.id, courses.userId))
+    .where(inArray(courses.id, courseIds));
+  return rows.map(({ courseId, name, email }) => ({
+    courseId,
+    name: name?.trim() || null,
+    isSiteOwner: isOwnerEmail(email),
+  }));
 }
 
 export async function deleteCourse(id: string, userId: string): Promise<boolean> {

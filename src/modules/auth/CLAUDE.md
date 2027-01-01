@@ -38,7 +38,13 @@ Order: `requireAuth, requireAdmin(), zValidator(...)` — auth first so we know 
 
 ## Owner gate (`requireSiteOwner`, `site-owner.ts`)
 
-Google sign-in is open to anyone, so `requireAuth` only proves "a real Google account". Every route that puts words on a public page mounts `requireSiteOwner` after `requireScope`: all blog post, knowledge, vocabulary, scoreboard and trips writes. Unlike `requireAdmin()`, a PAT of the owner's passes. Comments and reactions stay open to signed-in readers, and courses are open to any author by design. `tests/modules/auth/site-owner.test.ts` fails when a write route on those modules is added without it. The same check is in `queueNoteForKnowledge`, which turns notes into public cards.
+Google sign-in is open to anyone, so `requireAuth` only proves "a real Google account". Every route that puts words on a public page mounts `requireSiteOwner` after `requireScope`: all blog post, knowledge (recite and dance included), vocabulary, scoreboard and trips writes, and practice prescriptions. Unlike `requireAdmin()`, a PAT of the owner's passes. Two writes are checked below the route instead: `queueNoteForKnowledge` (notes become public cards) and practice's `applyReview` (only the owner's reviews write a place to the card; everyone keeps their own recall record).
+
+Comments, reactions and ratings stay open to signed-in readers, and courses are open to any author by design. A course's `author` says who made it, and only the site owner's courses are reviewed, certified or give certificates, which carry the owner's name.
+
+`tests/modules/auth/site-owner.test.ts` walks every write route of the whole app and fails on one that neither mounts `requireSiteOwner` nor has a line in `tests/modules/auth/open-writes.ts` saying why it is open.
+
+Sign-in and `GET /me` return `user.isSiteOwner`, which the frontend (`lib/use-site-owner.ts`) uses to show writing controls to the owner only.
 
 ## Allowed scopes
 

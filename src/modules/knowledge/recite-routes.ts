@@ -4,6 +4,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { vocabWords } from "@/db/schema";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { trimmedOptional, trimmedRequired, uuidId } from "@/modules/shared/validators";
 import { zValidator } from "@/modules/shared/zod-validator";
@@ -24,6 +25,9 @@ import { buildHints, judgeRecital } from "./recite";
  * ownerless legacy rows, which is exactly the set PUT /entries/:id lets them
  * write to. A pass writes to the card, so a deck that offered anything else
  * would hand out cards whose pass could only 403.
+ *
+ * Only the site's owner recites: a pass shows on a public card, and a card with
+ * no creator counts as the owner's.
  */
 export const reciteRoutes = new Hono();
 
@@ -126,6 +130,7 @@ reciteRoutes.post(
   "/recite/deck",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   deckRateLimit,
   zValidator("json", deckSchema),
   async (c) => {
@@ -186,6 +191,7 @@ reciteRoutes.post(
   "/entries/:id/recite",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   attemptRateLimit,
   zValidator("param", idParam),
   zValidator("json", attemptSchema),
@@ -246,6 +252,7 @@ reciteRoutes.post(
   "/entries/:id/dance",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   attemptRateLimit,
   zValidator("param", idParam),
   zValidator("json", danceSchema),

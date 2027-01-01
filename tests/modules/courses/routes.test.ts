@@ -33,6 +33,7 @@ const m = vi.hoisted(() => ({
   fetchCourseText: vi.fn(),
   classifyCourse: vi.fn(),
   isSiteOwner: vi.fn(),
+  courseAuthors: vi.fn(),
   getContent: vi.fn(),
   upsertContent: vi.fn(),
   deleteContent: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("@/modules/courses/repo", () => {
     COURSE_DIFFICULTIES: ["intro", "intermediate", "advanced"],
     COURSE_VISIBILITIES: ["public", "private"],
     isSiteOwner: m.isSiteOwner,
+    courseAuthors: m.courseAuthors,
     createCourse: m.createCourse,
     listCourses: m.listCourses,
     getCourseById: m.getCourseById,
@@ -219,6 +221,7 @@ function emptyAggregates() {
   m.commentCounts.mockResolvedValue([]);
   m.commentCountFor.mockResolvedValue(0);
   m.isSiteOwner.mockResolvedValue(false);
+  m.courseAuthors.mockResolvedValue([]);
   m.contentMeta.mockResolvedValue([]);
   m.contentMetaFor.mockResolvedValue(null);
   m.listExamResults.mockResolvedValue([]);
@@ -322,6 +325,15 @@ describe("GET /api/courses", () => {
 });
 
 describe("GET /api/courses/:slug", () => {
+  it("names the author, and never calls an unknown one the site owner", async () => {
+    m.getCourseBySlug.mockResolvedValue(courseRow);
+    m.courseAuthors.mockResolvedValue([{ courseId: courseRow.id, name: "Ava", isSiteOwner: false }]);
+    const get = async () => (await (await app.request("/api/courses/pi2-heist")).json()).course.author;
+    expect(await get()).toEqual({ name: "Ava", isSiteOwner: false });
+    m.courseAuthors.mockResolvedValue([]);
+    expect(await get()).toEqual({ name: null, isSiteOwner: false });
+  });
+
   it("404s on a missing slug", async () => {
     m.getCourseBySlug.mockResolvedValue(null);
     const res = await app.request("/api/courses/nope");
@@ -1274,6 +1286,9 @@ describe("course progress", () => {
 });
 
 describe("certificates (SHAN-720)", () => {
+  // u1, the author, is the site owner: nobody else's course is certified.
+  beforeEach(() => m.isSiteOwner.mockImplementation(async (id: string) => id === "u1"));
+
   const stored = {
     content: { version: 1, ...lessonDoc },
     lessonCount: 1,
@@ -1404,6 +1419,14 @@ describe("certificates (SHAN-720)", () => {
     m.getCourseById.mockResolvedValue({ ...certified, visibility: "private" });
     const res = await app.request("/api/courses/certificates/7K3M9QX2ABCD");
     expect(res.status).toBe(404);
+  });
+
+  it("gives no certificate for a course that is not the site owner's, certified or not", async () => {
+    m.getCourseById.mockResolvedValue({ ...certified, userId: "stranger" });
+    m.getCertificateFor.mockResolvedValue(null);
+    const res = await req(`/api/courses/${courseRow.id}/certificate`, "POST", {}, "learner");
+    expect(res.status).toBe(409);
+    expect(m.issueCertificate).not.toHaveBeenCalled();
   });
 
   it("only the site owner can withdraw a certification", async () => {
@@ -1699,6 +1722,9 @@ describe("a day between exam sittings (SHAN-726)", () => {
 });
 
 describe("certificates need the exam (SHAN-721)", () => {
+  // u1, the author, is the site owner: nobody else's course is certified.
+  beforeEach(() => m.isSiteOwner.mockImplementation(async (id: string) => id === "u1"));
+
   const certified = { ...courseRow, url: null, certified: true };
   const practiceDone = [{ lessonId: "ten-stops", bestScore: 100 }];
 
@@ -1776,6 +1802,9 @@ describe("certificates need the exam (SHAN-721)", () => {
 // ---- SHAN-722: the spaced recall check --------------------------------------
 
 describe("recall check (SHAN-722)", () => {
+  // u1, the author, is the site owner: nobody else's course is certified.
+  beforeEach(() => m.isSiteOwner.mockImplementation(async (id: string) => id === "u1"));
+
   const certified = { ...courseRow, url: null, certified: true };
   const url = `/api/courses/${courseRow.id}/recall`;
   const DAY = 24 * 60 * 60 * 1000;
@@ -1944,6 +1973,9 @@ describe("recall check (SHAN-722)", () => {
 // ---- SHAN-723: certification by review --------------------------------------
 
 describe("certification review (SHAN-723)", () => {
+  // u1, the author, is the site owner: nobody else's course is certified.
+  beforeEach(() => m.isSiteOwner.mockImplementation(async (id: string) => id === "u1"));
+
   const hashOf = (c: unknown) => createHash("sha256").update(JSON.stringify(c)).digest("hex");
   const url = `/api/courses/${courseRow.id}/review`;
   const reviewRow = (over: Record<string, unknown> = {}) => ({
@@ -1965,6 +1997,15 @@ describe("certification review (SHAN-723)", () => {
 
   beforeEach(() => {
     m.createReview.mockImplementation(async (input: Record<string, unknown>) => reviewRow(input));
+  });
+
+  it("refuses to review a course by anyone but the site owner", async () => {
+    m.getCourseById.mockResolvedValue({ ...courseRow, userId: "stranger" });
+    m.getContent.mockResolvedValue(rigorous);
+    const res = await req(url, "POST", undefined, "stranger");
+    expect(res.status).toBe(403);
+    expect(m.createReview).not.toHaveBeenCalled();
+    expect(m.startReview).not.toHaveBeenCalled();
   });
 
   it("queues a review of the current version and answers 202", async () => {

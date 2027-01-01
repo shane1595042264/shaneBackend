@@ -3,6 +3,7 @@ import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { db } from "@/db/client";
 import { users } from "@/db/schema";
+import { isOwnerEmail } from "@/modules/journal/access-repo";
 import { eq } from "drizzle-orm";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import { JWT_SECRET } from "./config";
@@ -151,6 +152,8 @@ authRoutes.post(
         name: user.name,
         avatarUrl: user.avatarUrl,
         timezone: user.timezone,
+        // The pages show writing controls to the site's owner only.
+        isSiteOwner: isOwnerEmail(user.email),
       },
     });
   }
@@ -178,6 +181,8 @@ authRoutes.get("/me", optionalAuth, async (c) => {
       name: user.name,
       avatarUrl: user.avatarUrl,
       timezone: user.timezone,
+      // The pages show writing controls to the site's owner only.
+      isSiteOwner: isOwnerEmail(user.email),
     },
   });
 });

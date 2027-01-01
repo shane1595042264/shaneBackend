@@ -25,6 +25,10 @@ vi.mock("@/modules/practice/vocab-sessions-repo", () => ({ createVocabSession: m
 vi.mock("@/modules/practice/vocab-generator", () => ({ generateVocabSession: m.generateVocabSession, vocabPreviewCounts: m.vocabPreviewCounts, isVocabCard: m.isVocabCard }));
 vi.mock("@/modules/practice/vocab-srs-repo", () => ({ applyReview: m.applyReview }));
 
+// The gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
 vi.mock("@/modules/auth/middleware", () => ({
   optionalAuth: async (c: any, next: any) => { c.set("userId", c.req.header("X-Test-User") ?? null); c.set("tokenScopes", null); await next(); },
   requireAuth: async (c: any, next: any) => { const u = c.req.header("X-Test-User"); if (!u) return c.json({ error: "auth" }, 401); c.set("userId", u); c.set("tokenScopes", null); await next(); },

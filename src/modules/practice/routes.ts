@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { requireAuth, requireScope, requireAdmin } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import {
   getPrescription,
@@ -103,13 +104,14 @@ practiceRoutes.get("/prescriptions/:itemId", zValidator("param", itemIdParam), a
 
 // SHAN-589: a prescription is per card and every user's session generator
 // reads it, so writing one rewrites how that card is practiced. Both writes
-// take the card's ownership rule (the creator, or anyone for a legacy
-// ownerless card), same as PUT /knowledge/entries/:id. Looking the card up
+// take PUT /knowledge/entries/:id's rule: the site's owner, on a card they
+// created or a legacy one with no creator. Looking the card up
 // first also turns an unknown id into a 404 instead of an FK-violation 500.
 practiceRoutes.put(
   "/prescriptions/:itemId",
   requireAuth,
   requireScope("practice:write"),
+  requireSiteOwner,
   prescriptionsWriteLimit,
   zValidator("param", itemIdParam),
   zValidator("json", prescriptionBody),
@@ -131,6 +133,7 @@ practiceRoutes.delete(
   "/prescriptions/:itemId",
   requireAuth,
   requireScope("practice:write"),
+  requireSiteOwner,
   prescriptionsWriteLimit,
   zValidator("param", itemIdParam),
   async (c) => {
