@@ -13,7 +13,8 @@ import {
   uuidId,
 } from "@/modules/shared/validators";
 import { generateUniqueSlug } from "@/modules/trips/slug";
-import { CourseFetchError, classifyCourse, fetchCourseText } from "./classifier";
+import { PaidBudgetError } from "@/modules/shared/paid-budget";
+import { CourseFetchError, classifyCourse, fetchCourseText, readCourseDetails } from "./classifier";
 import {
   COURSE_CATEGORIES,
   COURSE_DIFFICULTIES,
@@ -596,7 +597,13 @@ coursesRoutes.post(
         err instanceof CourseFetchError ? err.message : "Could not fetch course page";
       return c.json({ error: message }, 502);
     }
-    const ai = await classifyCourse(text, course.url);
+    let ai: Awaited<ReturnType<typeof readCourseDetails>>;
+    try {
+      ai = await readCourseDetails(text, course.url);
+    } catch (err) {
+      if (err instanceof PaidBudgetError) throw err;
+      return c.json({ error: "Could not read the course's details, so nothing was changed. Try again." }, 502);
+    }
     // Title and slug are deliberately preserved: links stay stable and a
     // hand-edited title is not clobbered by a re-run.
     const row = await updateCourse(id, userId, {

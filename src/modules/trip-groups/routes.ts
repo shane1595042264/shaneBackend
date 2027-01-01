@@ -4,7 +4,7 @@ import { z } from "zod";
 import { requireAuth, requireBrowserSession } from "@/modules/auth/middleware";
 import { createPaidRateLimit } from "@/modules/shared/rate-limit";
 import { PaidBudgetError } from "@/modules/shared/paid-budget";
-import { createWithinCap, strangersStorageCap, uploadWithinCap } from "./storage-caps";
+import { createWithinCap, uploadWithinCap } from "./storage-caps";
 import {
   createTripGroup,
   listGroupsForUser,
@@ -111,7 +111,7 @@ tripGroupsRoutes.get(
   },
 );
 
-tripGroupsRoutes.use("*", requireAuth, requireBrowserSession("Trip groups"), strangersStorageCap);
+tripGroupsRoutes.use("*", requireAuth, requireBrowserSession("Trip groups"));
 
 // Consolidating is a model call. The other three can search Unsplash, on the
 // site owner's key, for days with no photo.
@@ -779,7 +779,7 @@ tripGroupsRoutes.post(
     if (!sniffedMime) {
       return c.json({ error: "Unsupported image type — png/jpeg/gif/webp only" }, 415);
     }
-    const photo = await uploadWithinCap(userId, buffer.byteLength, () =>
+    const photo = await uploadWithinCap(userId, () =>
       insertUserPhoto({
         groupId: group.id,
         day,

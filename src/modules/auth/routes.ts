@@ -55,6 +55,9 @@ type AuthEnv = {
 };
 export const authRoutes = new Hono<AuthEnv>();
 
+/** An account is a small row, but anyone with a Google account can add one. */
+const MAX_ACCOUNTS = 5000;
+
 /**
  * POST /api/auth/google
  * Accepts a Google ID token (credential), verifies it, creates/finds user, returns JWT.
@@ -121,6 +124,9 @@ authRoutes.post(
       .where(eq(users.googleId, googleId));
 
     if (!user) {
+      if ((await db.$count(users)) >= MAX_ACCOUNTS) {
+        return c.json({ error: "The site is not taking new accounts right now." }, 507);
+      }
       [user] = await db
         .insert(users)
         .values({ googleId, email, name, avatarUrl })

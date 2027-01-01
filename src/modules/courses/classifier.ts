@@ -74,21 +74,26 @@ export async function fetchCourseText(url: string): Promise<string> {
   return text;
 }
 
-export async function classifyCourse(
-  text: string,
-  url: string,
-): Promise<CourseClassification> {
-  const fallback: CourseClassification = {
-    title: fallbackTitleFromUrl(url),
-    description: null,
-    category: "other",
-    difficulty: "intermediate",
-    durationMinutes: null,
-    tags: [],
-  };
+/** For a new course: plain details when the model cannot be asked. */
+export async function classifyCourse(text: string, url: string): Promise<CourseClassification> {
   try {
-    const result = await generateText({
-      system: `You are a course-catalog classifier. Given the text of an online course or lecture page, extract catalog metadata.
+    return await readCourseDetails(text, url);
+  } catch {
+    return {
+      title: fallbackTitleFromUrl(url),
+      description: null,
+      category: "other",
+      difficulty: "intermediate",
+      durationMinutes: null,
+      tags: [],
+    };
+  }
+}
+
+/** Throws when the model cannot be asked, so a course that has details keeps them. */
+export async function readCourseDetails(text: string, url: string): Promise<CourseClassification> {
+  const result = await generateText({
+    system: `You are a course-catalog classifier. Given the text of an online course or lecture page, extract catalog metadata.
 
 Categories (pick exactly one, lowercase): ${COURSE_CATEGORIES.join(", ")}
 Difficulty (pick exactly one): ${COURSE_DIFFICULTIES.join(", ")} ("intro" = no prerequisites, "intermediate" = some background assumed, "advanced" = specialist material)
@@ -101,58 +106,55 @@ Rules:
 - "description": 1-2 sentences summarizing what the course teaches, plain text.
 - "durationMinutes": total stated length in minutes, or null if the page does not state one. Never guess.
 - "tags": 3-8 short lowercase topical tags.`,
-      prompt: `Example:
+    prompt: `Example:
 Page text: "The Heist: finding the integral of sin x over x. Four acts, 28 minutes. Requires calculus. Contour integration, Jordan's lemma."
 {"title":"The Heist","description":"A guided derivation of the sin x over x integral using contour integration.","category":"math","difficulty":"advanced","durationMinutes":28,"tags":["complex analysis","contour integration","integrals"]}
 
 Now classify this course:
 Course URL: ${url}
 Page text: "${text.replace(/"/g, '\\"')}"`,
-      model: "claude-haiku-4-5-20251001",
-      maxTokens: 512,
-    });
+    model: "claude-haiku-4-5-20251001",
+    maxTokens: 512,
+  });
 
-    const cleaned = result.text
-      .replace(/```json\n?/g, "")
-      .replace(/```\n?/g, "")
-      .trim();
-    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+  const cleaned = result.text
+    .replace(/```json\n?/g, "")
+    .replace(/```\n?/g, "")
+    .trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
 
-    const category: CourseCategory = (COURSE_CATEGORIES as readonly string[]).includes(
-      parsed.category,
-    )
-      ? parsed.category
-      : "other";
-    const difficulty: CourseDifficulty = (
-      COURSE_DIFFICULTIES as readonly string[]
-    ).includes(parsed.difficulty)
-      ? parsed.difficulty
-      : "intermediate";
-    const durationMinutes =
-      typeof parsed.durationMinutes === "number" &&
-      Number.isFinite(parsed.durationMinutes) &&
-      parsed.durationMinutes > 0
-        ? Math.round(parsed.durationMinutes)
-        : null;
-    const tags = Array.isArray(parsed.tags)
-      ? parsed.tags
-          .filter((t: unknown): t is string => typeof t === "string")
-          .map((t: string) => t.trim().toLowerCase())
-          .filter((t: string) => t.length > 0 && t.length <= 40)
-          .slice(0, 8)
-      : [];
-    const title =
-      typeof parsed.title === "string" && parsed.title.trim()
-        ? parsed.title.trim().slice(0, 200)
-        : fallback.title;
-    const description =
-      typeof parsed.description === "string" && parsed.description.trim()
-        ? parsed.description.trim().slice(0, 2000)
-        : null;
+  const category: CourseCategory = (COURSE_CATEGORIES as readonly string[]).includes(
+    parsed.category,
+  )
+    ? parsed.category
+    : "other";
+  const difficulty: CourseDifficulty = (
+    COURSE_DIFFICULTIES as readonly string[]
+  ).includes(parsed.difficulty)
+    ? parsed.difficulty
+    : "intermediate";
+  const durationMinutes =
+    typeof parsed.durationMinutes === "number" &&
+    Number.isFinite(parsed.durationMinutes) &&
+    parsed.durationMinutes > 0
+      ? Math.round(parsed.durationMinutes)
+      : null;
+  const tags = Array.isArray(parsed.tags)
+    ? parsed.tags
+        .filter((t: unknown): t is string => typeof t === "string")
+        .map((t: string) => t.trim().toLowerCase())
+        .filter((t: string) => t.length > 0 && t.length <= 40)
+        .slice(0, 8)
+    : [];
+  const title =
+    typeof parsed.title === "string" && parsed.title.trim()
+      ? parsed.title.trim().slice(0, 200)
+      : fallbackTitleFromUrl(url);
+  const description =
+    typeof parsed.description === "string" && parsed.description.trim()
+      ? parsed.description.trim().slice(0, 2000)
+      : null;
 
-    return { title, description, category, difficulty, durationMinutes, tags };
-  } catch {
-    return fallback;
-  }
+  return { title, description, category, difficulty, durationMinutes, tags };
 }

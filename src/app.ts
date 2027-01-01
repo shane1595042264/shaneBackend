@@ -36,6 +36,7 @@ import { createMcpRoutes } from "@/modules/mcp/routes";
 import { isoDate } from "@/modules/shared/validators";
 import { notFoundHandler, errorHandler } from "@/modules/shared/http-errors";
 import { conditionalGet } from "@/modules/shared/conditional-get";
+import { storageCap } from "@/modules/shared/storage-cap";
 import { rejectNul } from "@/modules/shared/reject-nul";
 import { crawlerPolicy, ROBOTS_TXT } from "@/modules/shared/crawler-policy";
 import { getVersionInfo } from "@/modules/shared/version";
@@ -82,6 +83,10 @@ app.use(
 // headers before calling the next middleware, so registering it here is what
 // lets the 304 substituted below inherit them. See modules/shared/conditional-get.
 app.use("*", conditionalGet);
+
+// What visitors may store, in every module. Before rejectNul, which reads the
+// body: an oversized one is refused unread. After cors, like it.
+app.use("*", storageCap);
 
 // SHAN-553: a NUL byte in the URL or a JSON body is a 400, not the 500 that
 // Postgres's "invalid byte sequence 0x00" turns into. After cors so the 400

@@ -2,7 +2,12 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { blitzSyncAccounts, users } from "@/db/schema";
 import { ensureSupersyncUser } from "./supersync-db";
+import { HTTPException } from "hono/http-exception";
+import { isSiteOwner } from "@/modules/courses/repo";
 import { generateEncryptKey, unwrapKey, wrapKey } from "./keys";
+
+/** Synced data lives on the sync server, which nothing here can measure, so the accounts are what is capped. */
+const MAX_SYNC_ACCOUNTS = 10;
 
 export interface SyncAccount {
   supersyncUserId: number;
@@ -41,6 +46,9 @@ export async function getOrCreateSyncAccount(userId: string): Promise<SyncAccoun
     };
   }
 
+  if (!(await isSiteOwner(userId)) && (await db.$count(blitzSyncAccounts)) >= MAX_SYNC_ACCOUNTS) {
+    throw new HTTPException(507, { message: "Blitz sync is not taking new accounts right now." });
+  }
   const remote = await ensureSupersyncUser(email);
   const encryptKey = generateEncryptKey();
   // Two sign-ins racing on first use both reach here; unique(user_id) makes

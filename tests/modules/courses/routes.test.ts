@@ -32,6 +32,7 @@ const m = vi.hoisted(() => ({
   deleteCourseComment: vi.fn(),
   fetchCourseText: vi.fn(),
   classifyCourse: vi.fn(),
+  readCourseDetails: vi.fn(),
   isSiteOwner: vi.fn(),
   courseAuthors: vi.fn(),
   getContent: vi.fn(),
@@ -161,6 +162,7 @@ vi.mock("@/modules/courses/classifier", () => {
     CourseFetchError,
     fetchCourseText: m.fetchCourseText,
     classifyCourse: m.classifyCourse,
+    readCourseDetails: m.readCourseDetails,
   };
 });
 
@@ -193,6 +195,7 @@ vi.mock("@/modules/auth/middleware", () => ({
 
 import { coursesRoutes } from "@/modules/courses/routes";
 import { validateCourseContent } from "@/modules/courses/content-schema";
+import { PaidBudgetError } from "@/modules/shared/paid-budget";
 import { CourseFetchError } from "@/modules/courses/classifier";
 
 const app = new Hono().route("/api/courses", coursesRoutes);
@@ -673,7 +676,7 @@ describe("POST /api/courses/:id/reclassify", () => {
   it("re-runs the classifier and preserves title", async () => {
     m.getCourseById.mockResolvedValue(courseRow);
     m.fetchCourseText.mockResolvedValue("fresh text");
-    m.classifyCourse.mockResolvedValue({
+    m.readCourseDetails.mockResolvedValue({
       title: "Ignored New Title",
       description: "Updated summary.",
       category: "physics",
@@ -690,6 +693,21 @@ describe("POST /api/courses/:id/reclassify", () => {
     const patch = m.updateCourse.mock.calls[0][2];
     expect(patch.category).toBe("physics");
     expect(patch).not.toHaveProperty("title");
+  });
+  it.each([
+    ["today's shared allowance is used up", new PaidBudgetError(), 429],
+    ["no model answers", new Error("all providers failed"), 502],
+  ])("keeps the course's details when %s", async (_why, err, status) => {
+    m.updateCourse.mockClear();
+    m.getCourseById.mockResolvedValue(courseRow);
+    m.fetchCourseText.mockResolvedValue("fresh text");
+    m.readCourseDetails.mockRejectedValue(err);
+    const res = await app.request(`/api/courses/${courseRow.id}/reclassify`, {
+      method: "POST",
+      headers: { "X-Test-User": "u1" },
+    });
+    expect(res.status).toBe(status);
+    expect(m.updateCourse).not.toHaveBeenCalled();
   });
   it("404s when the caller is not the owner", async () => {
     m.getCourseById.mockResolvedValue(courseRow);

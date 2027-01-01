@@ -46,6 +46,10 @@ For every route that can spend the site owner's money or quota: a language model
 
 The limits above are per account. This is the ceiling on all accounts but the owner's: one row per service per UTC day in `paid_usage`, checked by `chargePaidCall(service, tokens)` right before each request to Groq, Gemini, Unsplash or Plaid. `createPaidRateLimit` names the payer (AsyncLocalStorage, so background work keeps it); work with no request behind it needs `withPayer(userId, fn)`. No payer counts as a stranger. The owner is never counted. Strangers never reach Claude. A new paid service needs a line in `STRANGERS_DAY` and a charge before its request.
 
+## `storage-cap.ts` — what strangers may store, together
+
+`storageCap` sits in front of every route in `app.ts`: a `POST`, `PUT` or `PATCH` from any account but the owner's is refused (507) when everyone else's rows would pass 200 MB, or that account's 100 MB. It measures the tables (`stored-by-others.ts`), so deleting gives space back. A new table needs a line there in `WHOSE` or `NOT_BY_ACCOUNT`; a test fails without one. Three stores have no account to measure and carry their own cap: new users (`auth/routes.ts`), OAuth clients (`oauth/routes.ts`) and Blitz sync accounts (`blitz/accounts-repo.ts`).
+
 ## `rate-limit.ts` — `createPATRateLimit`
 
 For writes that cost nothing but a row.

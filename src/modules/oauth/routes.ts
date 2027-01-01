@@ -21,7 +21,7 @@ import {
   sha256Hex,
   withParams,
 } from "./core";
-import { consumeAuthCode, createAuthCode, createClient, getClient, type OAuthClientRow } from "./repo";
+import { consumeAuthCode, countClients, createAuthCode, createClient, getClient, type OAuthClientRow } from "./repo";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -53,6 +53,7 @@ export const oauthRoutes = new Hono<{ Variables: AuthVars }>();
 // Registration is public by design (RFC 7591: the client has nothing to sign
 // in with yet), so it gets a per-address limit to keep the table small.
 const REGISTER_LIMIT = 30;
+const MAX_CLIENTS = 2000;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
 const registerHits = new Map<string, { count: number; windowStart: number }>();
 
@@ -106,6 +107,11 @@ oauthRoutes.post("/register", async (c) => {
   const method = body.token_endpoint_auth_method ?? "none";
   if (!["none", "client_secret_post", "client_secret_basic"].includes(method)) {
     return c.json({ error: "invalid_client_metadata", error_description: `Unsupported token_endpoint_auth_method: ${method}` }, 400);
+  }
+  // No account to count this against, so the table has a cap of its own: about
+  // 40 MB if every row were as large as the checks above allow.
+  if ((await countClients()) >= MAX_CLIENTS) {
+    return c.json({ error: "temporarily_unavailable", error_description: "Too many apps are registered" }, 507);
   }
   const secret = method === "none" ? null : randomBytes(32).toString("base64url");
   const clientName = body.client_name?.trim().slice(0, 100) || null;

@@ -19,6 +19,8 @@ export async function createClient(input: {
   return row as OAuthClientRow;
 }
 
+export const countClients = (): Promise<number> => db.$count(oauthClients);
+
 export async function getClient(id: string): Promise<OAuthClientRow | null> {
   const [row] = await db.select().from(oauthClients).where(eq(oauthClients.id, id)).limit(1);
   return (row as OAuthClientRow | undefined) ?? null;

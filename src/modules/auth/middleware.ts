@@ -19,7 +19,7 @@ type ResolvedAuth = {
   tokenId: string | null;
 };
 
-async function resolveAuth(authHeader: string | undefined): Promise<ResolvedAuth> {
+export async function resolveAuth(authHeader: string | undefined): Promise<ResolvedAuth> {
   if (!authHeader?.startsWith("Bearer ")) return { userId: null, tokenScopes: null, tokenId: null };
   const value = authHeader.slice("Bearer ".length).trim();
   if (value.startsWith(TOKEN_PREFIX)) {

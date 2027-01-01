@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 const m = vi.hoisted(() => ({
   createClient: vi.fn(),
+  countClients: vi.fn(async () => 3),
   getClient: vi.fn(),
   createAuthCode: vi.fn(),
   consumeAuthCode: vi.fn(),
@@ -12,6 +13,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock("@/modules/oauth/repo", () => ({
   createClient: m.createClient,
+  countClients: m.countClients,
   getClient: m.getClient,
   createAuthCode: m.createAuthCode,
   consumeAuthCode: m.consumeAuthCode,
@@ -148,6 +150,13 @@ describe("POST /register", () => {
     const res = await post("/api/oauth/register", body);
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe(error);
+    expect(m.createClient).not.toHaveBeenCalled();
+  });
+
+  it("registers nobody new once the table is at its cap", async () => {
+    m.createClient.mockClear();
+    m.countClients.mockResolvedValueOnce(2000);
+    expect((await post("/api/oauth/register", { redirect_uris: [REDIRECT] }, { "X-Forwarded-For": "203.0.113.11" })).status).toBe(507);
     expect(m.createClient).not.toHaveBeenCalled();
   });
 
