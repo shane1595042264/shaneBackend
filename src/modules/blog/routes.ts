@@ -11,6 +11,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { requireAuth, optionalAuth, requireScope } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { getUserTimezone } from "@/modules/auth/user-prefs";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { readIfMatch } from "@/modules/shared/if-match";
@@ -238,6 +239,7 @@ blogRoutes.post(
   "/posts",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   blogWriteLimit,
   zValidator("json", createBody),
   async (c) => {
@@ -276,6 +278,7 @@ blogRoutes.patch(
   "/posts/:slug",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   blogWriteLimit,
   zValidator("param", slugParam),
   zValidator("json", updateBody),
@@ -362,6 +365,7 @@ blogRoutes.post(
   "/posts/:slug/revert",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   blogWriteLimit,
   zValidator("param", slugParam),
   zValidator("json", revertBody),
@@ -405,6 +409,7 @@ blogRoutes.delete(
   "/posts/:slug",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   blogWriteLimit,
   zValidator("param", slugParam),
   async (c) => {

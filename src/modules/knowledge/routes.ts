@@ -17,6 +17,7 @@ import { inCategories, matchesSearch, memorizedAt, notMemorizedAt } from "./entr
 import { reciteRoutes } from "./recite-routes";
 import { buildTermIndex, MAX_TERMS } from "./terms";
 import { optionalAuth, requireAuth, requireScope } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import {
   trimmedRequired,
@@ -156,6 +157,7 @@ knowledgeRoutes.post(
   "/notes",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   zValidator("json", noteSchema),
   async (c, next) => {
     const body = c.req.valid("json");
@@ -417,6 +419,7 @@ knowledgeRoutes.post(
   "/entries",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   entriesWriteRateLimit,
   zValidator("json", createWordSchema),
   async (c) => {
@@ -524,6 +527,7 @@ knowledgeRoutes.put(
   "/entries/:id",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   entriesWriteRateLimit,
   zValidator("param", uuidParamSchema),
   zValidator("json", updateWordSchema),
@@ -648,7 +652,7 @@ knowledgeRoutes.put(
 // Delete an entry. Ownership rule: caller must be the creator. Legacy entries
 // (createdBy IS NULL, predate this column) are deletable by any authed user —
 // single-user app, no one else exists to lay claim.
-knowledgeRoutes.delete("/entries/:id", requireAuth, requireScope("knowledge:write"), entriesWriteRateLimit, zValidator("param", uuidParamSchema), async (c) => {
+knowledgeRoutes.delete("/entries/:id", requireAuth, requireScope("knowledge:write"), requireSiteOwner, entriesWriteRateLimit, zValidator("param", uuidParamSchema), async (c) => {
   const { id } = c.req.valid("param");
   const userId = c.get("userId") as string;
 
@@ -672,7 +676,7 @@ const bulkDeleteSchema = z.object({
   ids: z.array(uuidId()).min(1).max(100),
 });
 
-knowledgeRoutes.post("/entries/bulk-delete", requireAuth, requireScope("knowledge:write"), entriesWriteRateLimit, zValidator("json", bulkDeleteSchema), async (c) => {
+knowledgeRoutes.post("/entries/bulk-delete", requireAuth, requireScope("knowledge:write"), requireSiteOwner, entriesWriteRateLimit, zValidator("json", bulkDeleteSchema), async (c) => {
   const { ids } = c.req.valid("json");
   const userId = c.get("userId") as string;
 
@@ -700,7 +704,7 @@ knowledgeRoutes.post("/entries/bulk-delete", requireAuth, requireScope("knowledg
 });
 
 // AI-enrich an existing entry
-knowledgeRoutes.post("/entries/:id/enrich", requireAuth, requireScope("knowledge:write"), enrichRateLimit, zValidator("param", uuidParamSchema), async (c) => {
+knowledgeRoutes.post("/entries/:id/enrich", requireAuth, requireScope("knowledge:write"), requireSiteOwner, enrichRateLimit, zValidator("param", uuidParamSchema), async (c) => {
   const { id } = c.req.valid("param");
   const userId = c.get("userId") as string;
   const [entry] = await db.select().from(vocabWords).where(eq(vocabWords.id, id));
@@ -762,7 +766,7 @@ knowledgeRoutes.get("/connections", zValidator("query", wordIdQuerySchema), asyn
   return c.json({ connections });
 });
 
-knowledgeRoutes.post("/connections", requireAuth, requireScope("knowledge:write"), entriesWriteRateLimit, zValidator("json", createConnectionSchema), async (c) => {
+knowledgeRoutes.post("/connections", requireAuth, requireScope("knowledge:write"), requireSiteOwner, entriesWriteRateLimit, zValidator("json", createConnectionSchema), async (c) => {
   const body = c.req.valid("json");
   const userId = c.get("userId") as string;
 
@@ -806,7 +810,7 @@ knowledgeRoutes.post("/connections", requireAuth, requireScope("knowledge:write"
   }
 });
 
-knowledgeRoutes.delete("/connections/:id", requireAuth, requireScope("knowledge:write"), entriesWriteRateLimit, zValidator("param", uuidParamSchema), async (c) => {
+knowledgeRoutes.delete("/connections/:id", requireAuth, requireScope("knowledge:write"), requireSiteOwner, entriesWriteRateLimit, zValidator("param", uuidParamSchema), async (c) => {
   const { id } = c.req.valid("param");
   const userId = c.get("userId") as string;
 

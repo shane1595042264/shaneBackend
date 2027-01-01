@@ -12,6 +12,11 @@ const { mockCreate, mockList, mockGet, mockUpdate, mockDelete, mockFindDuplicate
   mockFindDuplicate: vi.fn(),
 }));
 
+// The owner gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
+
 vi.mock("@/modules/trips/repo", () => ({
   createTrip: mockCreate,
   listTrips: mockList,

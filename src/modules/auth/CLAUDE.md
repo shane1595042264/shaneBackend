@@ -36,6 +36,10 @@ Apply `requireAdmin()` to any route that should be Shane-only (e.g. periodic-tab
 
 Order: `requireAuth, requireAdmin(), zValidator(...)` — auth first so we know the user, then admin gate, then validation. See `src/modules/elements/routes.ts` for the canonical usage.
 
+## Owner gate (`requireSiteOwner`, `site-owner.ts`)
+
+Google sign-in is open to anyone, so `requireAuth` only proves "a real Google account". Every route that puts words on a public page mounts `requireSiteOwner` after `requireScope`: all blog post, knowledge, vocabulary, scoreboard and trips writes. Unlike `requireAdmin()`, a PAT of the owner's passes. Comments and reactions stay open to signed-in readers, and courses are open to any author by design. `tests/modules/auth/site-owner.test.ts` fails when a write route on those modules is added without it. The same check is in `queueNoteForKnowledge`, which turns notes into public cards.
+
 ## Allowed scopes
 
 Defined as a const tuple in `scopes.ts` (`ALLOWED_SCOPES`, shared with `modules/oauth`) so `z.enum` enforces validity. Adding a scope = append to the array AND surface it in the frontend mint dialog (`shaneFrontend/apps/shell/components/settings/mint-token-dialog.tsx`).

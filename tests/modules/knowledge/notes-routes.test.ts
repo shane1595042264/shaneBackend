@@ -7,6 +7,11 @@ const { mockClassify, mockInsert, mockPostBilibili } = vi.hoisted(() => ({
   mockPostBilibili: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The owner gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
+
 vi.mock("@/modules/knowledge/classifier", () => ({
   classifyNote: mockClassify,
 }));

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@/modules/shared/zod-validator";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import {
   trimmedRequired,
@@ -246,6 +247,7 @@ scoreboardRoutes.post(
   "/games",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("json", createGameBody),
   async (c) => {
@@ -275,6 +277,7 @@ scoreboardRoutes.patch(
   "/games/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   zValidator("json", patchGameBody),
@@ -300,6 +303,7 @@ scoreboardRoutes.delete(
   "/games/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   async (c) => {
@@ -316,6 +320,7 @@ scoreboardRoutes.post(
   "/players",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("json", createPlayerBody),
   async (c) => {
@@ -330,6 +335,7 @@ scoreboardRoutes.patch(
   "/players/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   zValidator("json", patchPlayerBody),
@@ -346,6 +352,7 @@ scoreboardRoutes.delete(
   "/players/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   async (c) => {
@@ -365,6 +372,7 @@ scoreboardRoutes.post(
   "/matches",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("json", createMatchBody),
   async (c) => {
@@ -387,6 +395,7 @@ scoreboardRoutes.patch(
   "/matches/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   zValidator("json", patchMatchBody),
@@ -403,6 +412,7 @@ scoreboardRoutes.patch(
   "/matches/:id/score",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   zValidator("json", scoreBody),
@@ -430,6 +440,7 @@ scoreboardRoutes.post(
   "/matches/:id/finish",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   async (c) => {
@@ -451,6 +462,7 @@ scoreboardRoutes.post(
   "/matches/:id/reopen",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   async (c) => {
@@ -470,6 +482,7 @@ scoreboardRoutes.delete(
   "/matches/:id",
   requireAuth,
   requireScope("entries:write"),
+  requireSiteOwner,
   scoreboardWriteLimit,
   zValidator("param", idParam),
   async (c) => {

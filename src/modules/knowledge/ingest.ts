@@ -2,6 +2,7 @@
 // (SHAN-596) so notes elsewhere on the site can feed the same pipeline that
 // POST /notes uses, without importing the whole knowledge router.
 
+import { isSiteOwner } from "@/modules/courses/repo";
 import { db } from "@/db/client";
 import { vocabWords } from "@/db/schema";
 import { getSettings } from "@/modules/ai/repo";
@@ -79,6 +80,8 @@ export function queueNoteForKnowledge(input: {
 }): void {
   void (async () => {
     try {
+      // Cards are public under the site's name, so only the owner's notes feed them.
+      if (!(await isSiteOwner(input.userId))) return;
       const settings = await getSettings(input.userId);
       if (!settings.notesToKnowledge) return;
       const text = `${input.quote.trim()}: ${input.content.trim()}`.slice(0, 5000);

@@ -9,6 +9,11 @@ const { mockSelect, mockTransaction, mockUpsertLocation, mockJudge } = vi.hoiste
   mockJudge: vi.fn(),
 }));
 
+// The owner gate has its own suite: tests/modules/auth/site-owner.test.ts.
+vi.mock("@/modules/auth/site-owner", () => ({
+  requireSiteOwner: async (_c: any, next: any) => { await next(); },
+}));
+
 vi.mock("@/modules/knowledge/classifier", () => ({ classifyNote: vi.fn() }));
 vi.mock("@/modules/knowledge/bilibili", () => ({ postToBilibili: vi.fn() }));
 vi.mock("@/modules/vocabulary/ai-enricher", () => ({ enrichWord: vi.fn() }));

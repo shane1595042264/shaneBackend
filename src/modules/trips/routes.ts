@@ -3,6 +3,7 @@ import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { createMiddleware } from "hono/factory";
 import { optionalAuth, requireScope, type AuthVars } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { TOKEN_PREFIX } from "@/modules/auth/tokens";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
 import { trimmedOptional } from "@/modules/shared/validators";
@@ -78,20 +79,15 @@ const listQuery = z.object({
 
 /**
  * Trips access policy:
- *  - POST: open / anonymous-friendly. Drop-an-HTML-file UX is preserved.
- *    Authed uploads stamp ownerId; anonymous uploads have ownerId === null.
  *  - GET (list + by slug): open.
- *  - PATCH /:slug, DELETE /:slug: gated on a per-trip basis.
- *      * If the trip has ownerId === null (anonymous upload), the
- *        free-for-all still applies — anyone (authed or not) can edit
- *        or delete it. This keeps the open-pastebin contract.
- *      * If the trip has ownerId !== null, only that owner can edit/delete.
- *        Anonymous callers and authed-but-non-owner callers get 403.
- *  - Browser sessions (JWT) bypass scope checks; PATs need the
- *    trips:write scope on every write, POST included (enforced by
- *    requireScope below). Sandboxed iframes still contain whatever HTML lands.
- *  - A PAT that does not resolve (revoked, mistyped) is a 401 on writes, not
- *    an anonymous caller. See rejectDeadPat.
+ *  - POST, PATCH, DELETE: the site's owner only (requireSiteOwner). Uploads
+ *    used to be open to anyone, signed in or not, which let a stranger put an
+ *    HTML page on shanejli.com. Signed out is a 401, another account a 403.
+ *  - Browser sessions (JWT) bypass scope checks; PATs need the trips:write
+ *    scope on every write. Sandboxed iframes still contain whatever HTML lands.
+ *  - Trips from before this rule keep their ownerId, null for an anonymous
+ *    upload. The per-trip check below still refuses a trip that belongs to
+ *    another account.
  */
 
 /**
@@ -99,8 +95,8 @@ const listQuery = z.object({
  * on this module means "anonymous": a POST with a revoked PAT answered 201
  * with an ownerless trip that anyone can edit or delete, while the agent
  * believed it had uploaded an owned one. Mount after optionalAuth. Only the
- * pat_ prefix is checked; a stale browser JWT still falls back to anonymous so
- * the open drop-a-file upload keeps working for a signed-out-looking visitor.
+ * pat_ prefix is checked. Anonymous uploads are refused now, so what this still
+ * buys is an error that names the dead token.
  */
 const rejectDeadPat = createMiddleware<{ Variables: AuthVars }>(async (c, next) => {
   const bearer = c.req.header("Authorization")?.replace(/^Bearer\s+/, "").trim();
@@ -132,7 +128,7 @@ const rejectDeadPat = createMiddleware<{ Variables: AuthVars }>(async (c, next) 
  * and both ended up in sitemap.xml. Pass `force` to create the copy anyway --
  * the open-pastebin contract is intact, it just stops being the accident.
  */
-tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), async (c) => {
+tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), requireSiteOwner, async (c) => {
   const userId = c.get("userId") as string | null;
   const contentType = c.req.header("Content-Type") ?? "";
 
@@ -268,6 +264,7 @@ tripsRoutes.patch(
   optionalAuth,
   rejectDeadPat,
   requireScope("trips:write"),
+  requireSiteOwner,
   zValidator("param", slugParam),
   async (c) => {
     const slug = c.req.valid("param").slug;
@@ -356,6 +353,7 @@ tripsRoutes.delete(
   optionalAuth,
   rejectDeadPat,
   requireScope("trips:write"),
+  requireSiteOwner,
   zValidator("param", slugParam),
   async (c) => {
     const slug = c.req.valid("param").slug;

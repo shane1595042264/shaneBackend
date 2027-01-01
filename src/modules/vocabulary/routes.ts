@@ -9,6 +9,7 @@ import { enrichPatch } from "./enrich-patch";
 import { withVocabKeyLock, type Tx } from "./key-lock";
 import { vocabEditStamp } from "./edit-stamp";
 import { requireAuth, requireScope } from "@/modules/auth/middleware";
+import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { createPATRateLimit } from "@/modules/shared/rate-limit";
 import { likeContains } from "@/modules/shared/like";
 import {
@@ -162,6 +163,7 @@ vocabularyRoutes.post(
   "/words",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   writesRateLimit,
   zValidator("json", createWordSchema),
   async (c) => {
@@ -236,6 +238,7 @@ vocabularyRoutes.put(
   "/words/:id",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   writesRateLimit,
   zValidator("param", uuidParamSchema),
   zValidator("json", updateWordSchema),
@@ -296,6 +299,7 @@ vocabularyRoutes.delete(
   "/words/:id",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   writesRateLimit,
   zValidator("param", uuidParamSchema),
   async (c) => {
@@ -324,6 +328,7 @@ vocabularyRoutes.post(
   "/words/:id/enrich",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   enrichRateLimit,
   zValidator("param", uuidParamSchema),
   async (c) => {
@@ -392,6 +397,7 @@ vocabularyRoutes.post(
   "/connections",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   writesRateLimit,
   zValidator("json", createConnectionSchema),
   async (c) => {
@@ -443,6 +449,7 @@ vocabularyRoutes.delete(
   "/connections/:id",
   requireAuth,
   requireScope("knowledge:write"),
+  requireSiteOwner,
   writesRateLimit,
   zValidator("param", uuidParamSchema),
   async (c) => {
