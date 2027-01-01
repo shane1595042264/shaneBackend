@@ -154,6 +154,9 @@ vi.mock("@/modules/trip-groups/consolidator", async (importOriginal) => {
   return { ...actual, consolidateItinerary: mockConsolidateItinerary };
 });
 
+// Storage caps have their own suite (storage-caps.test.ts); the owner has none.
+vi.mock("@/modules/courses/repo", () => ({ isSiteOwner: async () => true }));
+
 // Fake only the token resolution; keep the real requireBrowserSession so the
 // PAT gate is exercised as shipped. X-Test-Scopes marks the caller as a PAT.
 vi.mock("@/modules/auth/middleware", async (importOriginal) => {

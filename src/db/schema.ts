@@ -2206,3 +2206,16 @@ export const oauthAuthCodes = pgTable(
   },
   (t) => [index("oauth_auth_codes_expires_idx").on(t.expiresAt)],
 );
+
+// What accounts other than the owner's spent on paid services, one shared row
+// per service per UTC day. See modules/shared/paid-budget.ts.
+export const paidUsage = pgTable(
+  "paid_usage",
+  {
+    day: date("day").notNull(),
+    service: varchar("service", { length: 20 }).notNull(),
+    calls: integer("calls").notNull().default(0),
+    tokens: integer("tokens").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.service] })],
+);

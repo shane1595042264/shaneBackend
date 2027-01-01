@@ -1,4 +1,5 @@
 import { createMiddleware } from "hono/factory";
+import { withPayer } from "./paid-budget";
 
 type BucketState = Map<string, { count: number; windowStart: number }>;
 const buckets = new Map<string, BucketState>();
@@ -57,7 +58,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Plaid, Unsplash). Counts every caller, browser sessions included, per
  * account: all of an account's tokens and tabs share one budget, by the minute
  * and by the day. Mount it after requireAuth. Counts live in memory, so a
- * restart clears them.
+ * restart clears them. It also names the account as the payer for every paid
+ * call the handler makes, which is what paid-budget.ts counts.
  */
 export function createPaidRateLimit(opts: Options & { limitPerDay: number }) {
   return createMiddleware(async (c, next) => {
@@ -97,7 +99,7 @@ export function createPaidRateLimit(opts: Options & { limitPerDay: number }) {
       );
     }
     for (const w of windows) w.entry.count += 1;
-    await next();
+    await withPayer(userId, next);
   });
 }
 

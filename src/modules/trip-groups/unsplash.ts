@@ -3,6 +3,8 @@
  * (SHAN-275). Per Unsplash API terms photos are hotlinked (urls.regular)
  * with attribution, never copied into our DB.
  */
+import { chargePaidCall } from "@/modules/shared/paid-budget";
+
 export interface UnsplashHit {
   url: string;
   attribution: string;
@@ -18,6 +20,7 @@ export async function searchUnsplashPhoto(query: string): Promise<UnsplashHit | 
   url.searchParams.set("per_page", "1");
   url.searchParams.set("orientation", "landscape");
 
+  await chargePaidCall("unsplash");
   const res = await fetch(url, {
     headers: { Authorization: `Client-ID ${key}`, "Accept-Version": "v1" },
   });

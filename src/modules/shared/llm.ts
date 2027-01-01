@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { chargePaidCall, ownerPays, PaidBudgetError, tokenCeiling } from "./paid-budget";
 
 // Every provider call needs an explicit deadline: neither Bun nor undici
 // applies a default request timeout, so a provider that accepts the connection
@@ -50,7 +51,10 @@ const TIMEOUT_SKIP_MS = 5 * 60_000;
 const skipUntil: Record<Provider, number> = { anthropic: 0, gemini: 0, groq: 0 };
 const skipWhy: Record<Provider, string> = { anthropic: "", gemini: "", groq: "" };
 
-function skipProvider(provider: Provider, ms: number, why: string): void {
+async function skipProvider(provider: Provider, ms: number, why: string): Promise<void> {
+  // A stranger's request that a provider rejects must not turn that provider
+  // off for the owner.
+  if (!(await ownerPays())) return;
   skipUntil[provider] = Date.now() + ms;
   skipWhy[provider] = why;
   console.warn(`[llm] skipping ${provider} for ${Math.round(ms / 60_000)} min: ${forLog(why)}`);
@@ -201,12 +205,12 @@ async function generateWithGemini(
 
         if (isQuotaError(err)) {
           console.warn(`[llm] Gemini ${model} quota exceeded, trying next model...`);
-          skipProvider("gemini", QUOTA_SKIP_MS, (err as Error).message);
+          await skipProvider("gemini", QUOTA_SKIP_MS, (err as Error).message);
           break;
         }
 
         if (err instanceof ProviderTimeoutError) {
-          skipProvider("gemini", TIMEOUT_SKIP_MS, err.message);
+          await skipProvider("gemini", TIMEOUT_SKIP_MS, err.message);
           throw err;
         }
 
@@ -242,6 +246,7 @@ async function callGeminiModel(
 ): Promise<GenerateTextResult> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
+  await chargePaidCall("gemini", tokenCeiling(options.system + options.prompt, options.maxTokens + 4096));
   let response: Response;
   try {
     response = await fetch(url, {
@@ -299,6 +304,7 @@ async function callGroqApi(
   model: string,
   options: GenerateTextOptions & { maxTokens: number }
 ): Promise<GenerateTextResult> {
+  await chargePaidCall("groq", tokenCeiling(options.system + options.prompt, options.maxTokens));
   let response: Response;
   try {
     response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -365,7 +371,7 @@ async function generateWithGroq(
     } catch (err) {
       const msg = (err as Error).message;
       if (err instanceof ProviderTimeoutError) {
-        skipProvider("groq", TIMEOUT_SKIP_MS, msg);
+        await skipProvider("groq", TIMEOUT_SKIP_MS, msg);
         throw err;
       }
       if (msg.includes("429") && !waitOutRateLimit) {
@@ -413,6 +419,7 @@ export async function generateSmallText(
 ): Promise<GenerateTextResult> {
   const maxTokens = options.maxTokens ?? 600;
   const errors: string[] = [];
+  let outOfBudget: PaidBudgetError | null = null;
   const groqKey = process.env.GROQ_API_KEY;
   if (groqKey) {
     for (const model of ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]) {
@@ -421,6 +428,7 @@ export async function generateSmallText(
         if (result.text.trim()) return result;
         errors.push(`Groq ${model}: empty answer`);
       } catch (err) {
+        if (err instanceof PaidBudgetError) outOfBudget = err;
         errors.push(forLog((err as Error).message));
       }
     }
@@ -430,8 +438,10 @@ export async function generateSmallText(
   try {
     return await generateWithGemini({ ...options, maxTokens });
   } catch (err) {
+    if (err instanceof PaidBudgetError) outOfBudget = err;
     errors.push(forLog((err as Error).message));
   }
+  if (outOfBudget) throw outOfBudget;
   throw new Error(`Small LLM chain failed: ${errors.join("; ")}`);
 }
 
@@ -461,7 +471,10 @@ export async function generateText(
   const errors: Record<Provider, string | undefined> = { anthropic: undefined, gemini: undefined, groq: undefined };
 
   // Anthropic first whenever it is usable: the callers pin a Claude model.
-  const anthropicSkip = skipReason("anthropic");
+  // Never for a stranger: it costs the most, and the credits are the owner's.
+  const owner = await ownerPays();
+  let outOfBudget: PaidBudgetError | null = null;
+  const anthropicSkip = owner ? skipReason("anthropic") : "kept for the owner";
   if (anthropicSkip) {
     errors.anthropic = anthropicSkip;
     if (noFallback) throw new Error(`Anthropic ${anthropicSkip}`);
@@ -470,13 +483,14 @@ export async function generateText(
       return await generateWithAnthropic({ system, prompt, model, maxTokens });
     } catch (err) {
       errors.anthropic = (err as Error).message;
-      if (isAnthropicAccountError(err)) skipProvider("anthropic", ACCOUNT_SKIP_MS, errors.anthropic);
+      if (isAnthropicAccountError(err)) await skipProvider("anthropic", ACCOUNT_SKIP_MS, errors.anthropic);
       if (noFallback) throw err;
       console.warn("[llm] Anthropic failed, trying the fallbacks:", forLog(errors.anthropic));
     }
   }
 
-  const fallbacks: Provider[] = fast ? ["groq", "gemini"] : ["gemini", "groq"];
+  // Strangers start with the cheapest.
+  const fallbacks: Provider[] = fast || !owner ? ["groq", "gemini"] : ["gemini", "groq"];
   for (const provider of fallbacks) {
     const skip = skipReason(provider);
     if (skip) {
@@ -488,10 +502,13 @@ export async function generateText(
         ? await generateWithGemini({ system, prompt, maxTokens })
         : await generateWithGroq({ system, prompt, maxTokens, json, reasoningEffort }, !fast);
     } catch (err) {
+      if (err instanceof PaidBudgetError) outOfBudget = err;
       errors[provider] = (err as Error).message;
       console.warn(`[llm] ${provider} failed:`, forLog(errors[provider]!));
     }
   }
+
+  if (outOfBudget) throw outOfBudget;
 
   // The "All LLM providers failed" prefix is a contract: knowledge,
   // vocabulary and trip-groups routes match on it for 502 semantics, and

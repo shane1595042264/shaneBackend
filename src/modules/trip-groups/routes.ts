@@ -3,6 +3,8 @@ import { zValidator } from "@/modules/shared/zod-validator";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession } from "@/modules/auth/middleware";
 import { createPaidRateLimit } from "@/modules/shared/rate-limit";
+import { PaidBudgetError } from "@/modules/shared/paid-budget";
+import { createWithinCap, strangersStorageCap, uploadWithinCap } from "./storage-caps";
 import {
   createTripGroup,
   listGroupsForUser,
@@ -109,7 +111,7 @@ tripGroupsRoutes.get(
   },
 );
 
-tripGroupsRoutes.use("*", requireAuth, requireBrowserSession("Trip groups"));
+tripGroupsRoutes.use("*", requireAuth, requireBrowserSession("Trip groups"), strangersStorageCap);
 
 // Consolidating is a model call. The other three can search Unsplash, on the
 // site owner's key, for days with no photo.
@@ -144,7 +146,7 @@ const createIdeaBody = z.object({
 tripGroupsRoutes.post("/", zValidator("json", createGroupBody), async (c) => {
   const userId = c.get("userId");
   const { title } = c.req.valid("json");
-  const group = await createTripGroup({ ownerId: userId, title: title.trim() });
+  const group = await createWithinCap(userId, () => createTripGroup({ ownerId: userId, title: title.trim() }));
   return c.json(
     {
       group: {
@@ -367,6 +369,7 @@ tripGroupsRoutes.post(
       });
       return c.json({ suggestion: suggestionJson(suggestion), modelUsed }, 201);
     } catch (err) {
+      if (err instanceof PaidBudgetError) throw err;
       const message = (err as Error).message;
       console.error("[trip-groups] consolidate error:", message, (err as Error).stack);
       // Same contract as knowledge/routes.ts: 502 = upstream LLM trouble
@@ -776,13 +779,15 @@ tripGroupsRoutes.post(
     if (!sniffedMime) {
       return c.json({ error: "Unsupported image type — png/jpeg/gif/webp only" }, 415);
     }
-    const photo = await insertUserPhoto({
-      groupId: group.id,
-      day,
-      uploaderId: userId,
-      mimeType: sniffedMime,
-      data: buffer,
-    });
+    const photo = await uploadWithinCap(userId, buffer.byteLength, () =>
+      insertUserPhoto({
+        groupId: group.id,
+        day,
+        uploaderId: userId,
+        mimeType: sniffedMime,
+        data: buffer,
+      }),
+    );
     return c.json({ photo: photoJson(photo, slug) }, 201);
   },
 );

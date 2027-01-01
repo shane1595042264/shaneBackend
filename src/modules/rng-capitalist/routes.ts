@@ -11,6 +11,7 @@ import { calculateThreshold, rollD20, determineVerdict } from "./engine";
 import { createLinkToken, exchangePublicToken, getCurrentBalance, getLastMonthSpend, isPlaidConfigured } from "./plaid";
 import { requireAuth, requireBrowserSession, requireScope } from "@/modules/auth/middleware";
 import { createPaidRateLimit } from "@/modules/shared/rate-limit";
+import { PaidBudgetError } from "@/modules/shared/paid-budget";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { trimmedOptional } from "@/modules/shared/validators";
 import { httpUrlSchema } from "@/modules/shared/outbound-url";
@@ -127,6 +128,7 @@ is_entertainment: true if entertainment/luxury/want, false if necessity`,
     try {
       classified = await classifyProduct(scraped.html);
     } catch (err: any) {
+      if (err instanceof PaidBudgetError) throw err;
       // classifyProduct routes through the shared LLM chain, whose exhaustion
       // error embeds upstream API bodies ("All LLM providers failed. Anthropic:
       // ...; Groq: ..."). Log it, surface a generic message, keep needs_manual.

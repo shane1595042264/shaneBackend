@@ -9,6 +9,7 @@
 // the same version again kicks it at once. Nothing but a real verdict ever
 // rejects a course.
 
+import { withPayer } from "@/modules/shared/paid-budget";
 import { getCourseById, isSiteOwner } from "./repo";
 import { getContent } from "./content-repo";
 import { contentHash, reviewCourse } from "./review";
@@ -55,7 +56,8 @@ export async function runReview(id: string): Promise<ReviewRow | null> {
     }
     let verdict;
     try {
-      verdict = await reviewCourse(
+      // The cron sweep has no request behind it. Only the owner's courses get here.
+      verdict = await withPayer(course.userId, () => reviewCourse(
         {
           title: course.title,
           description: course.description,
@@ -63,7 +65,7 @@ export async function runReview(id: string): Promise<ReviewRow | null> {
           tags: Array.isArray(course.tags) ? (course.tags as string[]) : [],
         },
         content.content,
-      );
+      ));
     } catch (err) {
       console.warn(`[courses] review ${id} left pending:`, (err as Error).message.slice(0, 300));
       return getReview(id);

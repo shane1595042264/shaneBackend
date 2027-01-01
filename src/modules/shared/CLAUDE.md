@@ -42,6 +42,10 @@ Pass `noFallback: true` to bypass the chain and throw on Anthropic failure direc
 
 For every route that can spend the site owner's money or quota: a language model, Plaid, Unsplash. It counts browser sessions as well as PATs, per account (`userId`), with `limitPerMinute` and `limitPerDay`. Mount it after `requireAuth`; with no `userId` it answers 401. Same in-memory caveat as below, so a deploy also resets the day's count. `tests/modules/shared/paid-limits.test.ts` lists the routes, and fails when a new file starts calling a paid service.
 
+## `paid-budget.ts` — what strangers may cost in a day, together
+
+The limits above are per account. This is the ceiling on all accounts but the owner's: one row per service per UTC day in `paid_usage`, checked by `chargePaidCall(service, tokens)` right before each request to Groq, Gemini, Unsplash or Plaid. `createPaidRateLimit` names the payer (AsyncLocalStorage, so background work keeps it); work with no request behind it needs `withPayer(userId, fn)`. No payer counts as a stranger. The owner is never counted. Strangers never reach Claude. A new paid service needs a line in `STRANGERS_DAY` and a charge before its request.
+
 ## `rate-limit.ts` — `createPATRateLimit`
 
 For writes that cost nothing but a row.

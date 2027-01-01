@@ -2,6 +2,7 @@ import { Configuration, PlaidApi, PlaidEnvironments, Products, CountryCode } fro
 import { db } from "@/db/client";
 import { rngPlaidTokens, rngMonthlySpend } from "@/db/schema";
 import { desc, eq, and } from "drizzle-orm";
+import { chargePaidCall, withPayer } from "@/modules/shared/paid-budget";
 
 const config = new Configuration({
   basePath: PlaidEnvironments[process.env.PLAID_ENV || "sandbox"],
@@ -43,6 +44,7 @@ async function getAccessToken(userId: string): Promise<string | null> {
 export async function getCurrentBalance(userId: string): Promise<number | null> {
   const accessToken = await getAccessToken(userId);
   if (!accessToken) return null;
+  await withPayer(userId, () => chargePaidCall("plaid"));
   const response = await plaidClient.accountsBalanceGet({ access_token: accessToken });
   const account = response.data.accounts.find((a) => a.type === "depository") || response.data.accounts[0];
   return account?.balances.current ?? null;
@@ -64,6 +66,8 @@ export async function fetchAndCacheMonthlySpend(yearMonth: string, userId: strin
   const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
   const endOfMonth = new Date(year, month, 0);
   const endDate = `${year}-${String(month).padStart(2, "0")}-${String(endOfMonth.getDate()).padStart(2, "0")}`;
+  // By account, not by request: the monthly cron has no one signed in.
+  await withPayer(userId, () => chargePaidCall("plaid"));
   const response = await plaidClient.transactionsGet({ access_token: accessToken, start_date: startDate, end_date: endDate, options: { count: 500 } });
   const totalSpend = response.data.transactions.filter((t) => t.amount > 0).reduce((sum, t) => sum + t.amount, 0);
   await db.insert(rngMonthlySpend).values({ userId, yearMonth, totalSpend: String(totalSpend.toFixed(2)) }).onConflictDoNothing({ target: [rngMonthlySpend.userId, rngMonthlySpend.yearMonth] });

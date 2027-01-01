@@ -13,8 +13,22 @@ vi.mock("@anthropic-ai/sdk", () => {
   };
 });
 
+// Who pays has its own suite (paid-budget.test.ts). These run as the owner.
+const { ownerPays, chargePaidCall } = vi.hoisted(() => ({ ownerPays: vi.fn(), chargePaidCall: vi.fn() }));
+vi.mock("@/modules/shared/paid-budget", async (original) => ({
+  ...(await original<typeof import("@/modules/shared/paid-budget")>()),
+  ownerPays: ownerPays,
+  chargePaidCall: chargePaidCall,
+}));
+
+beforeEach(() => {
+  ownerPays.mockReset().mockResolvedValue(true);
+  chargePaidCall.mockReset().mockResolvedValue(undefined);
+});
+
 // Import after mock is set up
-import { generateText, resetProviderHealth } from "@/modules/shared/llm";
+import { PaidBudgetError } from "@/modules/shared/paid-budget";
+import { generateSmallText, generateText, resetProviderHealth } from "@/modules/shared/llm";
 import Anthropic from "@anthropic-ai/sdk";
 
 describe("generateText", () => {
@@ -488,5 +502,64 @@ describe("generateText provider skipping and the fast chain", () => {
 
     expect(result.text).toBe("gemini first");
     expect(String(fetchMock.mock.calls[0][0])).toContain("generativelanguage");
+  });
+});
+
+describe("when someone other than the owner is asking", () => {
+  const answer = { choices: [{ message: { content: "hi" } }] };
+  const ask = { system: "s", prompt: "p", maxTokens: 100 };
+  let mockCreate: ReturnType<typeof vi.fn>;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    resetProviderHealth();
+    ownerPays.mockResolvedValue(false);
+    vi.stubEnv("GROQ_API_KEY", "k");
+    vi.stubEnv("GOOGLE_AI_API_KEY", "k");
+    mockCreate = (new (Anthropic as any)()).messages.create;
+    mockCreate.mockReset();
+    fetchMock = vi.fn(async () => Response.json(answer));
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("never spends Claude credits, and asks the cheapest provider first", async () => {
+    expect((await generateText(ask)).text).toBe("hi");
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0][0]).toContain("groq.com");
+  });
+
+  it("pays before every request, retries included", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      String(url).includes("groq") ? new Response("no", { status: 400 }) : new Response("busy", { status: 503 }),
+    );
+    await expect(generateText(ask)).rejects.toThrow("All LLM providers failed");
+    expect(chargePaidCall).toHaveBeenCalledTimes(fetchMock.mock.calls.length);
+    expect(chargePaidCall.mock.calls.filter(([s]) => s === "gemini")).toHaveLength(3);
+    // Gemini may think for 4096 tokens on top of the answer.
+    expect(chargePaidCall).toHaveBeenCalledWith("gemini", 1 + 100 + 4096);
+  });
+
+  it.each([["generateText", generateText], ["generateSmallText", generateSmallText]])(
+    "%s sends nothing once the day is used up, and says so",
+    async (_name, call) => {
+      chargePaidCall.mockRejectedValue(new PaidBudgetError());
+      await expect(call(ask)).rejects.toBeInstanceOf(PaidBudgetError);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cannot turn a provider off for the owner", async () => {
+    fetchMock.mockImplementation(async () => new Response("quota", { status: 429 }));
+    await expect(generateText({ ...ask, fast: true })).rejects.toThrow();
+    ownerPays.mockResolvedValue(true);
+    mockCreate.mockRejectedValue(new Error("down"));
+    fetchMock.mockReset().mockResolvedValue(
+      Response.json({ candidates: [{ content: { parts: [{ text: "from gemini" }] } }] }),
+    );
+    expect((await generateText(ask)).text).toBe("from gemini");
   });
 });

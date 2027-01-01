@@ -10,6 +10,12 @@ const { mockSelect, mockInsert, mockTransactionsGet } = vi.hoisted(() => ({
   mockTransactionsGet: vi.fn(),
 }));
 
+vi.mock("@/modules/shared/paid-budget", async (original) => ({
+  ...(await original<typeof import("@/modules/shared/paid-budget")>()),
+  ownerPays: async () => true,
+  chargePaidCall: async () => {},
+}));
+
 vi.mock("@/db/client", () => ({
   db: {
     select: (...args: any[]) => mockSelect(...args),

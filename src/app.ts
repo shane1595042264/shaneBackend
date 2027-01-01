@@ -14,6 +14,7 @@ import { slotRoutes } from "@/modules/slot-assignments/routes";
 import { wechatRoutes } from "@/modules/integrations/wechat-routes";
 import { calendarConnectRoutes } from "@/modules/integrations/calendar-connect";
 import { activitiesRoutes } from "@/modules/activities/routes";
+import { siteCountsRoutes } from "@/modules/site-counts/routes";
 import { tripsRoutes } from "@/modules/trips/routes";
 import { tripGroupsRoutes } from "@/modules/trip-groups/routes";
 import { loansRoutes } from "@/modules/loans/routes";
@@ -128,6 +129,7 @@ app.route("/api/slot-assignments", slotRoutes);
 app.route("/api/trips", tripsRoutes);
 app.route("/api/trip-groups", tripGroupsRoutes);
 app.route("/api/loans", loansRoutes);
+app.route("/api/site-counts", siteCountsRoutes);
 app.route("/api/practice", practiceRoutes);
 app.route("/api/tea-entries", teaEntriesRoutes);
 app.route("/api/skincare", skincareRoutes);
@@ -256,11 +258,14 @@ app.get("/api/admin/test-llm", async (c) => {
   }
   try {
     const { generateText } = await import("@/modules/shared/llm");
-    const result = await generateText({
-      system: "You are a helpful assistant.",
-      prompt: "Say hello in one sentence.",
-      maxTokens: 50,
-    });
+    const { withOwnerPaying } = await import("@/modules/shared/paid-budget");
+    const result = await withOwnerPaying(() =>
+      generateText({
+        system: "You are a helpful assistant.",
+        prompt: "Say hello in one sentence.",
+        maxTokens: 50,
+      }),
+    );
     return c.json({ ok: true, text: result.text, usage: result.usage });
   } catch (err: any) {
     // SHAN-351: LLM-chain-exhaustion errors embed upstream provider bodies
