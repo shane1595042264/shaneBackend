@@ -217,10 +217,28 @@ describe("what it stores", () => {
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({ code: "sha256_mismatch" });
     }
-    // Not UTF-8: it could only be stored changed.
-    const bytes = new Uint8Array([0x3c, 0x70, 0x3e, 0xff, 0xfe]);
-    expect((await putFile(bytes, createHash("sha256").update(bytes).digest("hex"))).status).toBe(409);
     expect(writePage).not.toHaveBeenCalled();
+  });
+
+  // It could only be stored changed.
+  const BAD = [0x3c, 0x70, 0x3e, 0xff, 0xfe];
+  const refusedAsNotText = async (res: Response) => {
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("UTF-8");
+    expect(writePage).not.toHaveBeenCalled();
+  };
+
+  it("refuses a file that is not UTF-8, with or without its hash", async () => {
+    const bytes = new Uint8Array(BAD);
+    await refusedAsNotText(await putFile(bytes));
+    await refusedAsNotText(await putFile(bytes, createHash("sha256").update(bytes).digest("hex")));
+  });
+
+  it("refuses JSON that is not UTF-8, or that spells half a character pair", async () => {
+    const text = new TextEncoder();
+    const body = new Uint8Array([...text.encode('{"html":"'), ...BAD, ...text.encode('"}')]);
+    await refusedAsNotText(await call("PUT", "", OWNER, { headers: { "Content-Type": "application/json" }, body }));
+    await refusedAsNotText(await putJson({ html: "<p>\ud83d</p>" }));
   });
 
   it("refuses a body with no document, and a hash that is not one", async () => {
@@ -326,6 +344,7 @@ describe("changing pieces of it", () => {
     await refused(right(stored, [{ old: "!", new: "\u00e9" }], "?"), 413, {});
     await refused(right("<p>", [{ old: "<p>", new: " \n" }], " \n"), 400, { error: "The document is empty" });
     await refused(right("<p>", [{ old: "p", new: "\0" }], "<\0>"), 400, {});
+    await refused(right("<p>", [{ old: "p", new: "\ud83d" }], "<?>"), 400, { error: expect.stringContaining("UTF-8") });
     await refused({ ...EDIT, edits: [{ old: "Stand-in", new: "x".repeat(8 * MB) }] }, 413, {});
     expect((await patch(right(stored, [{ old: "!", new: "?" }], `${stored.slice(0, -1)}?`))).status).toBe(200);
   });

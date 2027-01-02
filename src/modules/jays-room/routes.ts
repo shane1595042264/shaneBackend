@@ -52,6 +52,7 @@ jaysRoomRoutes.get("/check", noStore, requireAuth, requireSiteOwner, requireScop
   c.json({ page: await checkPage() }),
 );
 
+const NOT_UTF8 = "The document is not valid UTF-8 text";
 const tooLarge = (c: Context) => c.json({ error: "The document is too large (max 1 MB)" }, 413);
 
 /** For a body that cannot be read. One that is over the limit is the limit's to answer. */
@@ -60,18 +61,34 @@ const unreadable = (error: unknown) => {
   return null;
 };
 
-/** The text and the expected hash as sent, or null when the body has no document in it. */
-async function readBody(c: Context): Promise<{ html: string; sha256: unknown } | null> {
+/** Null for bytes that are not UTF-8, in which c.req.json() and file.text() put replacement marks. */
+function utf8(bytes: ArrayBuffer, options?: TextDecoderOptions): string | null {
+  try {
+    return new TextDecoder("utf-8", { ...options, fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** The text and the expected hash as sent. `html` is null when it is not UTF-8. Null when the body has no document in it. */
+async function readBody(c: Context): Promise<{ html: string | null; sha256?: unknown } | null> {
   if ((c.req.header("Content-Type") ?? "").includes("multipart/form-data")) {
     const form = await c.req.formData().catch(unreadable);
     const file = form?.get("file");
     if (!(file instanceof File)) return null;
     // Not file.text(), which drops a byte order mark.
-    const html = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await file.arrayBuffer());
+    const html = utf8(await file.arrayBuffer(), { ignoreBOM: true });
     return { html, sha256: form?.get("sha256") ?? undefined };
   }
-  const body = await c.req.json().catch(unreadable);
-  return typeof body?.html === "string" ? { html: body.html, sha256: body.sha256 } : null;
+  const bytes = await c.req.arrayBuffer().catch(unreadable);
+  const text = bytes && utf8(bytes);
+  if (text === null) return bytes && { html: null };
+  try {
+    const body = JSON.parse(text);
+    return typeof body?.html === "string" ? { html: body.html, sha256: body.sha256 } : null;
+  } catch {
+    return null;
+  }
 }
 
 const sha256Of = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -79,6 +96,8 @@ const sha256Of = (text: string) => createHash("sha256").update(text, "utf8").dig
 /** The answer for a document that cannot be stored, or whose hash is not the expected one. */
 function refusal(c: Context, html: string, expected: string | undefined) {
   if (html.trim() === "") return c.json({ error: "The document is empty" }, 400);
+  // Half of a character pair, which JSON can spell and UTF-8 cannot.
+  if (!html.isWellFormed()) return c.json({ error: NOT_UTF8 }, 400);
   if (html.includes("\0")) return c.json({ error: "The document contains a NUL byte, which cannot be stored" }, 400);
   const size = Buffer.byteLength(html, "utf8");
   if (size > MAX_HTML_BYTES) return tooLarge(c);
@@ -105,6 +124,7 @@ jaysRoomRoutes.put(
       return c.json({ error: "Send the document as JSON { html } or as a multipart field named file" }, 400);
     }
     const { html, sha256: expected } = sent;
+    if (html === null) return c.json({ error: NOT_UTF8 }, 400);
     if (expected !== undefined && !(typeof expected === "string" && /^[0-9a-f]{64}$/i.test(expected))) {
       return c.json({ error: "sha256 must be 64 hex characters" }, 400);
     }
