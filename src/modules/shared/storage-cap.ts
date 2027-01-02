@@ -1,10 +1,11 @@
 // How much accounts other than the site's owner may store, across the whole
 // site. Sign-in is open to any Google account, so without this one visitor
 // with a script could fill the database. The owner is never measured.
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { resolveAuth } from "@/modules/auth/middleware";
 import { isSiteOwner } from "@/modules/courses/repo";
+import { isBearerAuthed } from "./admin-auth";
 import { storedByOthers } from "./stored-by-others";
 
 const MB = 1024 * 1024;
@@ -16,6 +17,8 @@ export const MAX_STORED_BY_ONE = 100 * MB;
 const MAX_TEXT_BODY = MB;
 /** A 5 MB picture and its form around it. */
 const MAX_UPLOAD_BODY = 6 * MB;
+/** Signing in and app sign-up, which need a few KB. */
+const MAX_SIGNED_OUT_BODY = 64 * 1024;
 /** What a write may add beyond its body, such as the version a revert copies. */
 const SLACK = MB / 2;
 
@@ -30,22 +33,37 @@ const STORES_NOTHING = [
   /^\/api\/courses\/content\/validate$/,
 ];
 
+const tooLarge = (c: Context): Response => c.json({ error: "That is too large to save" }, 413);
+const limit = (maxSize: number, onError = tooLarge) => bodyLimit({ maxSize, onError });
+
+const signedOutLimit = limit(MAX_SIGNED_OUT_BODY, (c) =>
+  // A session that has ended hears that, as it does for a smaller body.
+  c.req.header("Authorization")
+    ? c.json({ error: "Authentication required" }, 401)
+    : c.json({ error: "That is too large to send without signing in" }, 413),
+);
+
 /**
  * In front of every route, so a new one is covered without asking. Runs before
  * anything reads the body: one that is too large is refused from its header.
  * Deleting always works, which is how an account gets its space back.
  */
 export const storageCap: MiddlewareHandler = async (c, next) => {
-  if (!["POST", "PUT", "PATCH"].includes(c.req.method)) return next();
-  if (STORES_NOTHING.some((path) => path.test(c.req.path))) return next();
-  // No account: signing in and app sign-up have caps of their own, and
-  // everything else that stores answers 401 or wants a machine's token.
+  const stores =
+    ["POST", "PUT", "PATCH"].includes(c.req.method) && !STORES_NOTHING.some((path) => path.test(c.req.path));
+  if (!stores && !c.req.raw.body) return next();
   const { userId } = await resolveAuth(c.req.header("Authorization"));
-  if (!userId || (await isSiteOwner(userId))) return next();
+  if (!userId) {
+    // What no account stores has caps of its own. The chat import comes from a
+    // machine with its own token, in batches.
+    return isBearerAuthed(c, "WECHAT_INGEST_TOKEN") ? next() : signedOutLimit(c, next);
+  }
+  if (await isSiteOwner(userId)) return next();
+  if (!stores) return limit(MAX_TEXT_BODY)(c, next);
 
   const upload = (c.req.header("Content-Type") ?? "").includes("multipart/form-data");
   const maxSize = upload ? MAX_UPLOAD_BODY : MAX_TEXT_BODY;
-  return bodyLimit({ maxSize, onError: (c) => c.json({ error: "That is too large to save" }, 413) })(c, async () => {
+  return limit(maxSize)(c, async () => {
     const length = c.req.header("Transfer-Encoding") ? NaN : Number(c.req.header("Content-Length") ?? NaN);
     const write = { userId, bytes: (Number.isFinite(length) ? length : maxSize) + SLACK };
     running.add(write);

@@ -70,7 +70,9 @@ export const rejectNul = createMiddleware(async (c, next) => {
     let body: unknown;
     try {
       body = JSON.parse(await c.req.text());
-    } catch {
+    } catch (error) {
+      // Over the limit that storageCap set: its answer, not the route's.
+      if (error instanceof Error && error.name === "BodyLimitError") throw error;
       // Malformed or empty JSON is the route validator's call, not ours.
       return next();
     }

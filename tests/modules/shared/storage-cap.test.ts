@@ -2,8 +2,8 @@
 import { it, expect, vi, beforeEach } from "vitest";
 import { Hono } from "hono";
 
-const m = vi.hoisted(() => ({ total: 0, mine: 0, measured: 0 }));
-vi.mock("@/modules/auth/middleware", () => ({ resolveAuth: async (h?: string) => ({ userId: h ?? null }) }));
+const m = vi.hoisted(() => ({ total: 0, mine: 0, measured: 0, known: true }));
+vi.mock("@/modules/auth/middleware", () => ({ resolveAuth: async (h?: string) => ({ userId: (m.known && h) || null }) }));
 vi.mock("@/modules/courses/repo", () => ({ isSiteOwner: async (id: string) => id === "owner" }));
 vi.mock("@/modules/shared/stored-by-others", () => ({
   storedByOthers: async () => (m.measured++, { total: m.total, byAccount: new Map([["ava", m.mine]]) }),
@@ -63,6 +63,43 @@ it("bounds a body: 1 MB of text, 6 MB for an upload", async () => {
   expect(await send("PUT", "/api/courses/1/content", "ava", MB + 1)).toBe(413);
   expect(await send("PUT", "/api/courses/1/cover", "ava", 5 * MB, upload)).toBe(200);
   expect(await send("PUT", "/api/courses/1/cover", "ava", 6 * MB + 1, upload)).toBe(413);
+});
+
+it("takes only a small body from someone signed out, on every route and method", async () => {
+  const KB64 = 64 * 1024;
+  for (const path of ["/api/auth/google", "/api/mcp", "/api/trip-groups/rome/join", "/nowhere"]) {
+    expect(await send("POST", path, null, KB64)).toBe(200);
+    expect(await send("POST", path, null, KB64 + 1)).toBe(413);
+    expect(await send("POST", path, null, KB64 + 1, upload)).toBe(413);
+  }
+  const withBody = (method: string, body: BodyInit) =>
+    app.request("/api/x", { method, body, duplex: "half" } as RequestInit);
+  expect((await withBody("DELETE", "x".repeat(KB64 + 1))).status).toBe(413);
+  // No Content-Length to go by.
+  const pieces = new ReadableStream({
+    start(c) {
+      for (let i = 0; i < 9; i++) c.enqueue(new Uint8Array(8 * 1024).fill(32));
+      c.close();
+    },
+  });
+  expect((await withBody("POST", pieces)).status).toBe(413);
+});
+
+it("bounds what an account sends to a route that stores nothing", async () => {
+  expect(await send("POST", "/api/mcp", "ava", MB)).toBe(200);
+  expect(await send("POST", "/api/mcp", "ava", MB + 1)).toBe(413);
+  expect(await send("POST", "/api/mcp", "owner", MB + 1)).toBe(200);
+});
+
+it("lets the chat import's own token send a batch", async () => {
+  vi.stubEnv("WECHAT_INGEST_TOKEN", "machine");
+  const as = (Authorization: string) => send("POST", "/api/integrations/wechat/messages", null, MB, { Authorization });
+  // This file's stand-in for resolveAuth takes any header for an account.
+  m.known = false;
+  expect(await as("Bearer machine")).toBe(200);
+  expect(await as("Bearer other")).toBe(401);
+  m.known = true;
+  vi.unstubAllEnvs();
 });
 
 it("never measures or refuses the owner, or someone signed out", async () => {
