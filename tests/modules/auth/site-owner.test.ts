@@ -114,6 +114,7 @@ const WRITES: [string, string][] = [
   ["POST", "/rng/plaid/link-token"],
   ["POST", "/rng/plaid/exchange"],
   ["PUT", "/jays-room"],
+  ["PATCH", "/jays-room"],
 ];
 
 const send = (method: string, path: string, user?: string, body: unknown = {}) =>

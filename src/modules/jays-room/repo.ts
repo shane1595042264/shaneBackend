@@ -49,3 +49,11 @@ export async function writePage(html: string): Promise<PageStamp> {
   );
   return row;
 }
+
+/** Replaces the document only while it is still the one with this hash. Null when it is not. */
+export async function replacePage(base: string, html: string): Promise<PageStamp | null> {
+  const [row] = await quietly(
+    db.update(ownerPage).set({ html, updatedAt: sql`now()` }).where(sql`${stamp.sha256} = ${base}`).returning(stamp),
+  );
+  return row ?? null;
+}
