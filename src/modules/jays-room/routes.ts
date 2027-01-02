@@ -5,6 +5,7 @@ import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession, requireScope, type AuthVars } from "@/modules/auth/middleware";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
+import { orNull, readForm } from "@/modules/shared/read-body";
 import { utf8 } from "@/modules/shared/utf8";
 import { applyEdits } from "./edits";
 import { checkPage, readPage, replacePage, writePage } from "./repo";
@@ -56,15 +57,9 @@ jaysRoomRoutes.get("/check", noStore, requireAuth, requireSiteOwner, requireScop
 const NOT_UTF8 = "The document is not valid UTF-8 text";
 const tooLarge = (c: Context) => c.json({ error: "The document is too large (max 1 MB)" }, 413);
 
-/** For a body that cannot be read. One that is over the limit is the limit's to answer. */
-const unreadable = (error: unknown) => {
-  if (error instanceof Error && error.name === "BodyLimitError") throw error;
-  return null;
-};
-
 /** `json` is null when the body is not JSON. */
 async function readJson(c: Context): Promise<{ isUtf8: boolean; json: any }> {
-  const bytes = await c.req.arrayBuffer().catch(unreadable);
+  const bytes = await c.req.arrayBuffer().catch(orNull);
   const text = bytes && utf8(bytes);
   try {
     return { isUtf8: !bytes || text !== null, json: JSON.parse(text ?? "") };
@@ -76,7 +71,7 @@ async function readJson(c: Context): Promise<{ isUtf8: boolean; json: any }> {
 /** The text and the expected hash as sent. `html` is null when it is not UTF-8. Null when the body has no document in it. */
 async function readBody(c: Context): Promise<{ html: string | null; sha256?: unknown } | null> {
   if ((c.req.header("Content-Type") ?? "").includes("multipart/form-data")) {
-    const form = await c.req.formData().catch(unreadable);
+    const form = await readForm(c);
     const file = form?.get("file");
     if (!(file instanceof File)) return null;
     // Not file.text(), which drops a byte order mark.

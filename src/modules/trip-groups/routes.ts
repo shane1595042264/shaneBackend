@@ -53,6 +53,7 @@ import { db } from "@/db/client";
 import { eq } from "drizzle-orm";
 import { sniffImageMime } from "@/modules/shared/image-validate";
 import { int4Positive, uuidId } from "@/modules/shared/validators";
+import { readForm, UNREADABLE_FORM } from "@/modules/shared/read-body";
 import {
   createNote,
   listNotes,
@@ -760,7 +761,8 @@ tripGroupsRoutes.post(
     if (!contentType.includes("multipart/form-data")) {
       return c.json({ error: "Expected multipart/form-data with 'file' and 'day' fields" }, 400);
     }
-    const form = await c.req.formData();
+    const form = await readForm(c);
+    if (!form) return c.json(UNREADABLE_FORM, 400);
     const file = form.get("file");
     const dayRaw = form.get("day");
     const day = Number(typeof dayRaw === "string" ? dayRaw : NaN);

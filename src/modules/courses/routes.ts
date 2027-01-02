@@ -53,6 +53,7 @@ import {
   deleteCourseComment,
 } from "./repo";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
+import { orNull, readForm, UNREADABLE_FORM } from "@/modules/shared/read-body";
 import {
   MAX_CONTENT_BYTES,
   certificationGaps,
@@ -644,7 +645,8 @@ async function readJsonBody(
   if (size > MAX_CONTENT_BYTES * 2) return { ok: false, tooLarge: true };
   try {
     return { ok: true, body: await readJson(c) };
-  } catch {
+  } catch (error) {
+    orNull(error);
     return { ok: false, tooLarge: false };
   }
 }
@@ -1401,7 +1403,8 @@ coursesRoutes.put(
     if (!contentType.includes("multipart/form-data")) {
       return c.json({ error: "Expected multipart/form-data with a 'file' field" }, 400);
     }
-    const form = await c.req.formData();
+    const form = await readForm(c);
+    if (!form) return c.json(UNREADABLE_FORM, 400);
     const file = form.get("file");
     if (!(file instanceof File)) {
       return c.json({ error: "Missing 'file' in multipart upload" }, 400);

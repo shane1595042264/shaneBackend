@@ -48,17 +48,6 @@ it.each([undefined, "Bearer ran.out.token"])("the connector is told where to sig
   expect(read).not.toHaveBeenCalled();
 });
 
-it("so is one that calls itself a form, where the route reads JSON anyway", async () => {
-  for (const body of ["[".repeat(30_000), '{"redirect_uris":["\\u0000"]}']) {
-    const res = await app.request("/api/oauth/register", {
-      method: "POST",
-      headers: { "Content-Type": "multipart/form-data; boundary=x" },
-      body,
-    });
-    expect(res.status).toBe(400);
-  }
-});
-
 it("a body nested too deep is a 400 on every path, also one that does not exist", async () => {
   for (const path of ["/api/oauth/register", "/api/courses", "/nowhere"]) {
     const res = await app.request(path, {

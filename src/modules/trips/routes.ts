@@ -8,6 +8,7 @@ import { TOKEN_PREFIX } from "@/modules/auth/tokens";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
 import { trimmedOptional } from "@/modules/shared/validators";
 import { findNul, nulRejection, readJson } from "@/modules/shared/reject-nul";
+import { orNull, readForm, UNREADABLE_FORM } from "@/modules/shared/read-body";
 import { extractTitle } from "./title";
 import {
   createTrip,
@@ -138,7 +139,8 @@ tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), 
   let force = false;
 
   if (contentType.includes("multipart/form-data")) {
-    const form = await c.req.formData();
+    const form = await readForm(c);
+    if (!form) return c.json(UNREADABLE_FORM, 400);
     const file = form.get("file");
     if (!(file instanceof File)) {
       return c.json({ error: "Missing 'file' in multipart upload" }, 400);
@@ -160,7 +162,7 @@ tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), 
     const nulAt = findNul({ html, title: providedTitle, filename: sourceFilename });
     if (nulAt !== null) return nulRejection(c, nulAt);
   } else {
-    const raw = await readJson(c).catch(() => null);
+    const raw = await readJson(c).catch(orNull);
     const parsed = jsonCreateBody.safeParse(raw);
     if (!parsed.success) {
       return c.json({ error: "Invalid JSON body", details: parsed.error.flatten() }, 400);
@@ -284,7 +286,8 @@ tripsRoutes.patch(
     let sourceFilename: string | null | undefined;
 
     if (contentType.includes("multipart/form-data")) {
-      const form = await c.req.formData();
+      const form = await readForm(c);
+      if (!form) return c.json(UNREADABLE_FORM, 400);
       const file = form.get("file");
       if (file instanceof File) {
         if (file.size > 10 * 1024 * 1024) return c.json({ error: "File too large (max 10MB)" }, 413);
@@ -299,7 +302,7 @@ tripsRoutes.patch(
       const nulAt = findNul({ html, title: providedTitle, filename: sourceFilename });
       if (nulAt !== null) return nulRejection(c, nulAt);
     } else {
-      const raw = await readJson(c).catch(() => null);
+      const raw = await readJson(c).catch(orNull);
       const parsed = jsonPatchBody.safeParse(raw);
       if (!parsed.success) {
         return c.json({ error: "Invalid JSON body", details: parsed.error.flatten() }, 400);

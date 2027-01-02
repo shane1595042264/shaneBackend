@@ -9,12 +9,14 @@
 // do over plain HTTP.
 
 import { Hono } from "hono";
+import { getPath } from "hono/utils/url";
 import { bodyLimit } from "hono/body-limit";
 import { requireAuth, type AuthVars } from "@/modules/auth/middleware";
 import { handleMessage, JSONRPC_ERRORS, rpcError, type JsonRpcResponse } from "./protocol";
 import type { ApiCall, ApiResult, ToolContext } from "./tools";
 import { resourceMetadataUrl } from "@/modules/oauth/core";
 import { depthRejection, findNul, nestsTooDeep, nulRejection } from "@/modules/shared/reject-nul";
+import { orNull } from "@/modules/shared/read-body";
 import { utf8 } from "@/modules/shared/utf8";
 
 export type Dispatch = (req: Request) => Response | Promise<Response>;
@@ -43,8 +45,9 @@ export function buildUrl(call: ApiCall): string {
   const url = new URL(call.path, "http://mcp.internal");
   // Second lock after the tool schemas' path pattern: whatever the path was
   // spelled as, what actually gets dispatched must be under /api and must not
-  // be this endpoint.
-  if (!url.pathname.startsWith("/api/") || /^\/api\/mcp(?:\/|$)/i.test(url.pathname)) {
+  // be this endpoint. Read the way the router reads it, percent signs decoded.
+  const routed = getPath(new Request(url.href));
+  if (!url.pathname.startsWith("/api/") || !routed.startsWith("/api/") || /^\/api\/mcp(?:\/|$)/i.test(routed)) {
     throw new Error(`Path not allowed: ${url.pathname}`);
   }
   for (const [k, v] of Object.entries(call.query ?? {})) {
@@ -100,7 +103,9 @@ export function createMcpRoutes(dispatch: Dispatch) {
     onError: (c) => c.json(rpcError(null, JSONRPC_ERRORS.invalidRequest, "Request too large"), 413),
   });
   r.post("/", requireAuth, limit, async (c) => {
-    const text = utf8(await c.req.arrayBuffer());
+    const bytes = await c.req.arrayBuffer().catch(orNull);
+    if (!bytes) return c.json(rpcError(null, JSONRPC_ERRORS.parse, "Parse error: the body could not be read"), 400);
+    const text = utf8(bytes);
     if (text === null) return c.json(rpcError(null, JSONRPC_ERRORS.parse, "Parse error: body is not valid UTF-8"), 400);
     if (nestsTooDeep(text)) return depthRejection(c);
     let payload: unknown;
@@ -109,7 +114,7 @@ export function createMcpRoutes(dispatch: Dispatch) {
     } catch {
       return c.json(rpcError(null, JSONRPC_ERRORS.parse, "Parse error: body is not JSON"), 400);
     }
-    const nulAt = findNul(payload);
+    const nulAt = text.includes("\\u0000") ? findNul(payload) : null;
     if (nulAt !== null) return nulRejection(c, nulAt || undefined);
 
     const authorization = c.req.header("Authorization")!;

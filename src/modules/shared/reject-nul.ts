@@ -59,11 +59,20 @@ interface Visit {
  * One step per value, and the path is put together only when there is one.
  */
 export function findNul(root: unknown, count = { steps: 0 }): string | null {
+  return findText(root, (text) => text.includes("\0"), count);
+}
+
+/** The same for half of a character pair, which a jsonb column refuses. */
+export function findHalfPair(root: unknown): string | null {
+  return findText(root, (text) => !text.isWellFormed(), { steps: 0 });
+}
+
+function findText(root: unknown, bad: (text: string) => boolean, count: { steps: number }): string | null {
   const todo: Visit[] = [{ value: root, key: "", parent: null }];
   for (let visit = todo.pop(); visit; visit = todo.pop()) {
     count.steps++;
     const { value, key } = visit;
-    if ((typeof key === "string" && key.includes("\0")) || (typeof value === "string" && value.includes("\0"))) {
+    if ((typeof key === "string" && bad(key)) || (typeof value === "string" && bad(value))) {
       const path: string[] = [];
       for (let at = visit; at.parent; at = at.parent) {
         count.steps++;
@@ -86,13 +95,22 @@ export function findNul(root: unknown, count = { steps: 0 }): string | null {
  * text fields (trips), since this middleware never reads a multipart body.
  */
 export function nulRejection(c: Context, path?: string) {
-  const message = "Contains a NUL byte, which cannot be stored";
-  const detail = path ? { path, message } : { message };
-  return c.json(
-    { error: `Validation failed: ${path ? `${path}: ` : ""}${message}`, details: [detail] },
-    400
-  );
+  return textRejection(c, "Contains a NUL byte, which cannot be stored", path);
 }
+
+export function halfPairRejection(c: Context, path?: string) {
+  return textRejection(c, "Contains half of a character pair, which cannot be stored", path);
+}
+
+function textRejection(c: Context, message: string, path = "") {
+  // The keys in it are as long as the sender made them.
+  const at = path.length > 200 ? `${path.slice(0, 200)}…` : path;
+  const detail = at ? { path: at, message } : { message };
+  return c.json({ error: `Validation failed: ${at ? `${at}: ` : ""}${message}`, details: [detail] }, 400);
+}
+
+/** Set when the JSON spells a character that only counts as one of two. */
+export const SPELLS_PAIRS = "spellsPairs" as never;
 
 /**
  * For a route that parses its body as JSON without a validator for the type:
@@ -122,6 +140,7 @@ export const rejectNul = createMiddleware(async (c, next) => {
     try {
       const text = await c.req.text();
       if (nestsTooDeep(text)) return depthRejection(c);
+      if (/\\u[dD][89a-fA-F]/.test(text)) c.set(SPELLS_PAIRS, true as never);
       // JSON has no other way to spell one.
       if (!text.includes("\\u0000")) return next();
       body = JSON.parse(text);

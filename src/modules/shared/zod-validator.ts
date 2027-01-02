@@ -1,5 +1,6 @@
 import { zValidator as honoZValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
+import { findHalfPair, halfPairRejection, SPELLS_PAIRS } from "./reject-nul";
 import "./zod-bounds";
 
 /**
@@ -64,10 +65,16 @@ function summarize(details: ValidationIssue[], total: number): string {
 
 /** Hook passed to `zValidator` whenever a call site doesn't supply its own. */
 export function validationHook(
-  result: { success: boolean; error?: unknown },
+  result: { success: boolean; error?: unknown; data?: unknown; target?: string },
   c: Context
 ): Response | void {
-  if (result.success) return;
+  if (result.success) {
+    // Looked for in what the schema made of the body: several fields take text
+    // that was cut in the middle of a pair, and drop the half themselves.
+    if (result.target !== "json" || !c.get(SPELLS_PAIRS)) return;
+    const at = findHalfPair(result.data);
+    return at === null ? undefined : halfPairRejection(c, at);
+  }
   const details = formatValidationIssues(result.error);
   return c.json({ error: summarize(details, (result.error as { issues?: unknown[] })?.issues?.length ?? 0), details }, 400);
 }

@@ -72,6 +72,7 @@ import { createPATRateLimit, createPaidRateLimit } from "@/modules/shared/rate-l
 import { journalAccessRoutes } from "./access-routes";
 import { requireJournalMembership } from "./access-middleware";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
+import { readForm, UNREADABLE_FORM } from "@/modules/shared/read-body";
 
 const noInFlightUpload = (v: string) => !containsInFlightUpload(v);
 
@@ -1141,7 +1142,8 @@ journalRoutes.post(
     if (!contentType.includes("multipart/form-data")) {
       return c.json({ error: "Expected multipart/form-data with a 'file' field" }, 400);
     }
-    const form = await c.req.formData();
+    const form = await readForm(c);
+    if (!form) return c.json(UNREADABLE_FORM, 400);
     const file = form.get("file");
     if (!(file instanceof File)) {
       return c.json({ error: "Missing 'file' in multipart upload" }, 400);

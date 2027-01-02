@@ -224,6 +224,10 @@ describe("tools", () => {
     expect(() => buildUrl({ method: "GET", path: "/api/x/../mcp" })).toThrow(/not allowed/);
     expect(() => buildUrl({ method: "GET", path: "/api/%2e%2e/health" })).toThrow(/not allowed/);
     expect(() => buildUrl({ method: "GET", path: "/api/MCP" })).toThrow(/not allowed/);
+    for (const path of ["/api/%6dcp", "/api/%6D%63%70", "/%61pi/mcp", "/api/%4dcp/"]) {
+      expect(() => buildUrl({ method: "GET", path }), path).toThrow(/not allowed/);
+    }
+    expect(buildUrl({ method: "GET", path: "/api/vocabulary/caf%C3%A9" })).toBe("/api/vocabulary/caf%C3%A9");
     expect(buildUrl({ method: "GET", path: "/api/trips", query: { limit: 2, q: "" } })).toBe("/api/trips?limit=2");
   });
 
