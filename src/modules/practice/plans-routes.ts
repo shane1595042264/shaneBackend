@@ -95,6 +95,10 @@ const dayInput = z.object({
   blocks: z.array(blockInput).max(50).optional(),
 });
 
+export const MAX_PLAN_ROWS = 3000;
+const planRows = (days: z.infer<typeof dayInput>[]) =>
+  days.reduce((n, day) => (day.blocks ?? []).reduce((m, block) => m + 1 + (block.steps?.length ?? 0), n), 0);
+
 const planCreateSchema = z.object({
   title: trimmedRequired(160),
   goal: trimmedNullish(2000),
@@ -108,7 +112,15 @@ const planCreateSchema = z.object({
   // and a plan written in one call got all-day events with no alarm.
   sessionTime: sessionTime.nullish().default(null),
   reminderMinutes: reminderMinutes.nullish().default(null),
-  days: z.array(dayInput).max(60).optional(),
+  // Each list has its own limit, and the plan one for all of them: every block
+  // and step is a row, and the answer carries them back.
+  days: z
+    .array(dayInput)
+    .max(60)
+    .refine((days) => planRows(days) <= MAX_PLAN_ROWS, {
+      message: `A plan takes at most ${MAX_PLAN_ROWS} blocks and steps in one call`,
+    })
+    .optional(),
 });
 
 const planPatchSchema = z

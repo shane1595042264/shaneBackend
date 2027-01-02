@@ -52,6 +52,9 @@ export const rpcError = (id: Id, code: number, message: string): JsonRpcResponse
   error: { code, message },
 });
 
+/** What was sent, short enough to repeat. */
+const quote = (v: unknown) => String(typeof v === "object" ? typeof v : v).slice(0, 100);
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -103,7 +106,7 @@ export async function handleMessage(msg: unknown, ctx: ToolContext): Promise<Jso
     case "tools/call": {
       const name = params.name;
       const tool = typeof name === "string" ? TOOLS_BY_NAME.get(name) : undefined;
-      if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, `Unknown tool: ${String(name)}`);
+      if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, `Unknown tool: ${quote(name)}`);
       const args = params.arguments === undefined ? {} : params.arguments;
       if (!isObject(args)) return rpcError(id, JSONRPC_ERRORS.invalidParams, "arguments must be an object");
       // Bad arguments are a tool error, not a protocol error, so the model
@@ -118,6 +121,6 @@ export async function handleMessage(msg: unknown, ctx: ToolContext): Promise<Jso
       }
     }
     default:
-      return rpcError(id, JSONRPC_ERRORS.methodNotFound, `Method not found: ${msg.method}`);
+      return rpcError(id, JSONRPC_ERRORS.methodNotFound, `Method not found: ${quote(msg.method)}`);
   }
 }

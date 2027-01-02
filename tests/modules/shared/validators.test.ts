@@ -2,7 +2,6 @@
 import { describe, it, expect } from "vitest";
 import {
   containsInFlightUpload,
-  IN_FLIGHT_UPLOAD_REGEX,
   IN_FLIGHT_UPLOAD_MESSAGE,
   trimmedRequired,
   trimmedOptional,
@@ -88,8 +87,12 @@ describe("containsInFlightUpload", () => {
     expect(IN_FLIGHT_UPLOAD_MESSAGE).toMatch(/upload/i);
   });
 
-  it("regex is exported so callers can compose their own validators", () => {
-    expect(IN_FLIGHT_UPLOAD_REGEX.test("![](uploading-x-1)")).toBe(true);
+  it("finds one wherever it stands, and wants the image opening right before it", () => {
+    expect(containsInFlightUpload("![](uploading-x-1)")).toBe(true);
+    expect(containsInFlightUpload("![a [b](uploading-x-1)")).toBe(true);
+    expect(containsInFlightUpload("[a](uploading-) ![b](/x) ![c](uploading-x-1)")).toBe(true);
+    expect(containsInFlightUpload("![a] [b](uploading-x-1)")).toBe(false);
+    expect(containsInFlightUpload("](uploading-x-1)")).toBe(false);
   });
 });
 

@@ -1,5 +1,6 @@
 import { zValidator as honoZValidator } from "@hono/zod-validator";
 import type { Context } from "hono";
+import "./zod-bounds";
 
 /**
  * `zValidator` that fails with the app's standard `{ error }` JSON envelope.
@@ -26,25 +27,38 @@ export interface ValidationIssue {
   message: string;
 }
 
+/** How many issues an answer lists, and how long each part of one may be. */
+export const DETAILS_LIMIT = 50;
+const PATH_LIMIT = 200;
+const MESSAGE_LIMIT = 500;
+
+/** A path and a message can quote what was sent: a key, a value. */
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+export const shortIssue = <T extends ValidationIssue>(issue: T): T => ({
+  ...issue,
+  ...(issue.path === undefined ? {} : { path: cut(issue.path, PATH_LIMIT) }),
+  message: cut(issue.message, MESSAGE_LIMIT),
+});
+
 type RawIssue = { path?: PropertyKey[]; message?: string };
 
 export function formatValidationIssues(error: unknown): ValidationIssue[] {
   const issues = (error as { issues?: RawIssue[] } | undefined)?.issues;
   if (!Array.isArray(issues)) return [];
-  return issues.map((issue) => {
+  return issues.slice(0, DETAILS_LIMIT).map((issue) => {
     const path = (issue.path ?? []).map(String).join(".");
     const message = issue.message ?? "Invalid value";
-    return path ? { path, message } : { message };
+    return shortIssue(path ? { path, message } : { message });
   });
 }
 
-function summarize(details: ValidationIssue[]): string {
+function summarize(details: ValidationIssue[], total: number): string {
   if (details.length === 0) return "Validation failed";
   const shown = details
     .slice(0, SUMMARY_ISSUE_LIMIT)
     .map((d) => (d.path ? `${d.path}: ${d.message}` : d.message))
     .join("; ");
-  const rest = details.length - SUMMARY_ISSUE_LIMIT;
+  const rest = total - SUMMARY_ISSUE_LIMIT;
   return `Validation failed: ${shown}${rest > 0 ? ` (+${rest} more)` : ""}`;
 }
 
@@ -55,7 +69,7 @@ export function validationHook(
 ): Response | void {
   if (result.success) return;
   const details = formatValidationIssues(result.error);
-  return c.json({ error: summarize(details), details }, 400);
+  return c.json({ error: summarize(details, (result.error as { issues?: unknown[] })?.issues?.length ?? 0), details }, 400);
 }
 
 // Cast keeps the exported signature identical to the upstream one, so the 2-arg

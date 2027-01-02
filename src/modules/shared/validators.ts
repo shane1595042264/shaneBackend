@@ -26,12 +26,17 @@ export const isoDate = z
 // side too. Pattern mirrors the token in markdown-editor.tsx (base36 + digits)
 // but keeps the inner charset loose so it stays correct if the token shape
 // changes.
-export const IN_FLIGHT_UPLOAD_REGEX = /!\[[^\]]*\]\(uploading-[\w-]+\)/;
+const IN_FLIGHT_UPLOAD_TAIL = /\]\(uploading-[\w-]+\)/g;
 export const IN_FLIGHT_UPLOAD_MESSAGE =
   "Image upload is still in flight — wait for the upload to finish and try again.";
 
 export function containsInFlightUpload(content: string): boolean {
-  return IN_FLIGHT_UPLOAD_REGEX.test(content);
+  // One pass: the tail first, then the image's opening since the last "]".
+  for (const tail of content.matchAll(IN_FLIGHT_UPLOAD_TAIL)) {
+    const alt = content.slice(content.lastIndexOf("]", tail.index - 1) + 1, tail.index);
+    if (alt.includes("![")) return true;
+  }
+  return false;
 }
 
 // SHAN-398 (follow-up to SHAN-396): journal/tea markdown bodies persist to

@@ -17,7 +17,10 @@ export type JsonSchema =
     }
   | { anyOf: readonly JsonSchema[]; description?: string };
 
-/** Every problem found, as "path: message". Empty means valid. */
+/** How many problems one answer lists. */
+const ENOUGH = 50;
+
+/** The problems found, as "path: message", up to about ENOUGH. Empty means valid. */
 export function validate(schema: JsonSchema, value: unknown, path = "arguments"): string[] {
   if ("anyOf" in schema) {
     const ok = schema.anyOf.some((s) => validate(s, value, path).length === 0);
@@ -31,7 +34,7 @@ export function validate(schema: JsonSchema, value: unknown, path = "arguments")
       if (schema.minLength !== undefined && value.length < schema.minLength)
         errs.push(`${path}: must be at least ${schema.minLength} characters`);
       if (schema.maxLength !== undefined && value.length > schema.maxLength)
-        errs.push(`${path}: must be at most ${schema.maxLength} characters`);
+        return [`${path}: must be at most ${schema.maxLength} characters`];
       if (schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${path}: does not match ${schema.pattern}`);
       return errs;
     }
@@ -52,8 +55,10 @@ export function validate(schema: JsonSchema, value: unknown, path = "arguments")
       if (schema.minItems !== undefined && value.length < schema.minItems)
         errs.push(`${path}: needs at least ${schema.minItems} items`);
       if (schema.maxItems !== undefined && value.length > schema.maxItems)
-        errs.push(`${path}: takes at most ${schema.maxItems} items`);
-      value.forEach((v, i) => errs.push(...validate(schema.items, v, `${path}[${i}]`)));
+        return [`${path}: takes at most ${schema.maxItems} items`];
+      for (let i = 0; i < value.length && errs.length < ENOUGH; i++) {
+        errs.push(...validate(schema.items, value[i], `${path}[${i}]`));
+      }
       return errs;
     }
     case "object": {
@@ -65,6 +70,7 @@ export function validate(schema: JsonSchema, value: unknown, path = "arguments")
       }
       const props = schema.properties ?? {};
       for (const [key, v] of Object.entries(obj)) {
+        if (errs.length >= ENOUGH) break;
         if (v === undefined) continue;
         const sub = props[key];
         if (sub) errs.push(...validate(sub, v, `${path}.${key}`));

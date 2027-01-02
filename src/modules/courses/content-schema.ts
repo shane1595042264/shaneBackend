@@ -32,6 +32,7 @@
 
 import { z } from "zod";
 import { dropLoneSurrogates } from "@/modules/shared/validators";
+import { DETAILS_LIMIT, shortIssue } from "@/modules/shared/zod-validator";
 
 export const CONTENT_VERSION = 1;
 export const MAX_CONTENT_BYTES = 512 * 1024;
@@ -58,7 +59,7 @@ const optionalText = (max: number) =>
 const optionalCode = z
   .string()
   .optional()
-  .transform((s) => (s === undefined ? undefined : dropLoneSurrogates(s).replace(/\s+$/, "") || undefined))
+  .transform((s) => (s === undefined ? undefined : dropLoneSurrogates(s).trimEnd() || undefined))
   .pipe(z.string().max(4000, "At most 4000 characters").optional());
 
 const id = z
@@ -103,7 +104,7 @@ const diagramVisual = z
     kind: z.literal("diagram"),
     mermaid: z
       .string()
-      .transform((s) => dropLoneSurrogates(s).replace(/\s+$/, ""))
+      .transform((s) => dropLoneSurrogates(s).trimEnd())
       .pipe(
         z
           .string()
@@ -464,7 +465,7 @@ export function normalizeAnswer(s: string): string {
     .toLowerCase()
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/[.,;:!?]+$/, "")
+    .replace(/(?<![.,;:!?])[.,;:!?]+$/, "")
     .trim();
 }
 
@@ -532,7 +533,7 @@ export function validateCourseContent(input: unknown): ValidationResult {
   }
   const parsed = courseContentSchema.safeParse(input);
   if (!parsed.success) {
-    const issues = parsed.error.issues.slice(0, 50).map((i) => ({
+    const issues = parsed.error.issues.slice(0, DETAILS_LIMIT).map((i) => shortIssue({
       path: formatPath(i.path),
       message: i.message,
     }));
@@ -556,7 +557,7 @@ export function validateCourseContent(input: unknown): ValidationResult {
       lessonIds.add(l.id);
     });
   });
-  if (issues.length) return { ok: false, issues };
+  if (issues.length) return { ok: false, issues: issues.slice(0, DETAILS_LIMIT) };
 
   const content: CourseContent = {
     version: CONTENT_VERSION,
