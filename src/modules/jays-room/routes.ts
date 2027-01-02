@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
@@ -25,7 +25,12 @@ import { checkPage, readPage, replacePage, writePage } from "./repo";
 export const MAX_HTML_BYTES = 1024 * 1024;
 /** JSON may spell one byte as six (\u0001). */
 const MAX_BODY_BYTES = 7 * 1024 * 1024;
+/** Pieces of a document, not one. */
+const MAX_EDITS_BYTES = 2 * 1024 * 1024;
 const MAX_EDITS = 100;
+/** In characters: one old text, and all of them together. Searching for long ones takes long. */
+const MAX_OLD = 2_000;
+const MAX_OLD_TOTAL = 20_000;
 
 export const jaysRoomRoutes = new Hono<{ Variables: AuthVars }>();
 
@@ -49,17 +54,23 @@ jaysRoomRoutes.get("/check", noStore, requireAuth, requireSiteOwner, requireScop
 
 const tooLarge = (c: Context) => c.json({ error: "The document is too large (max 1 MB)" }, 413);
 
+/** For a body that cannot be read. One that is over the limit is the limit's to answer. */
+const unreadable = (error: unknown) => {
+  if (error instanceof Error && error.name === "BodyLimitError") throw error;
+  return null;
+};
+
 /** The text and the expected hash as sent, or null when the body has no document in it. */
 async function readBody(c: Context): Promise<{ html: string; sha256: unknown } | null> {
   if ((c.req.header("Content-Type") ?? "").includes("multipart/form-data")) {
-    const form = await c.req.formData().catch(() => null);
+    const form = await c.req.formData().catch(unreadable);
     const file = form?.get("file");
     if (!(file instanceof File)) return null;
     // Not file.text(), which drops a byte order mark.
     const html = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await file.arrayBuffer());
     return { html, sha256: form?.get("sha256") ?? undefined };
   }
-  const body = await c.req.json().catch(() => null);
+  const body = await c.req.json().catch(unreadable);
   return typeof body?.html === "string" ? { html: body.html, sha256: body.sha256 } : null;
 }
 
@@ -117,7 +128,8 @@ const patchBody = z.object({
  * document: this hash can be worked out from the text and from nothing else
  * the API says.
  */
-const proofFor = (html: string) => sha256Of(`jays-room:${html}`);
+const provesHaving = (html: string, proof: string) =>
+  timingSafeEqual(Buffer.from(sha256Of(`jays-room:${html}`), "hex"), Buffer.from(proof, "hex"));
 
 jaysRoomRoutes.patch(
   "/",
@@ -125,10 +137,12 @@ jaysRoomRoutes.patch(
   requireAuth,
   requireSiteOwner,
   requireScope("trips:write"),
-  bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => c.json({ error: "The edits are too large" }, 413) }),
+  bodyLimit({ maxSize: MAX_EDITS_BYTES, onError: (c) => c.json({ error: "The edits are too large (max 2 MB)" }, 413) }),
   async (c) => {
-    const body = patchBody.safeParse(await c.req.json().catch(() => null));
-    if (!body.success) {
+    const sent = await c.req.json().catch(unreadable);
+    // Counted first: the schema would check every item of a list that is too long.
+    const body = Array.isArray(sent?.edits) && sent.edits.length <= MAX_EDITS ? patchBody.safeParse(sent) : null;
+    if (!body?.success) {
       return c.json(
         {
           error: `Send JSON { base, proof, edits: [{ old, new }], sha256 }: three hashes of 64 hex characters, and 1 to ${MAX_EDITS} edits whose old text is not empty`,
@@ -137,12 +151,16 @@ jaysRoomRoutes.patch(
       );
     }
     const { base, proof, edits, sha256 } = body.data;
+    const lengths = edits.map((edit) => edit.old.length);
+    if (Math.max(...lengths) > MAX_OLD || lengths.reduce((a, b) => a + b) > MAX_OLD_TOTAL) {
+      return c.json({ error: `An old text can have ${MAX_OLD} characters, and all of them together ${MAX_OLD_TOTAL}` }, 413);
+    }
     const baseMismatch = () =>
       c.json({ error: "The stored document is not the one with the base sha256 you sent. Nothing was changed.", code: "base_mismatch" }, 409);
 
     const page = await readPage();
     if (page?.sha256 !== base) return baseMismatch();
-    if (proofFor(page.html) !== proof) {
+    if (!provesHaving(page.html, proof)) {
       return c.json({ error: "The proof does not match the stored document. Nothing was changed.", code: "proof_mismatch" }, 409);
     }
 
@@ -150,9 +168,11 @@ jaysRoomRoutes.patch(
     if ("problem" in applied) {
       const { problem } = applied;
       const error =
-        problem.code === "edits_overlap"
-          ? `The old text of edit ${problem.edit} overlaps another edit's`
-          : `The old text of edit ${problem.edit} is ${problem.found === 0 ? "not in the stored document" : "in the stored document more than once"}`;
+        problem.code === "edits_too_slow"
+          ? "Searching the stored document for the old texts took too long"
+          : problem.code === "edits_overlap"
+            ? `The old text of edit ${problem.edit} overlaps an earlier edit's`
+            : `The old text of edit ${problem.edit} is ${problem.found === 0 ? "not in the stored document" : "in the stored document more than once"}`;
       return c.json({ error: `${error}. Nothing was changed.`, ...problem }, 409);
     }
     const refused = refusal(c, applied.text, sha256);

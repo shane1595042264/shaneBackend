@@ -298,6 +298,24 @@ describe("changing pieces of it", () => {
     await refused({ ...EDIT, edits }, 409, { code: "edits_overlap", edit: 1 });
   });
 
+  it("refuses a list that is too long without looking at its items", async () => {
+    const started = performance.now();
+    const edits = Array(900_000).fill(0);
+    await refused({ ...EDIT, edits }, 400, { error: expect.stringContaining("1 to 100 edits") });
+    await refused({ ...EDIT, edits: { length: 1 } }, 400, {});
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(readPage).not.toHaveBeenCalled();
+  });
+
+  it("caps one old text, and all of them together, before the document is read", async () => {
+    const olds = (count: number, length: number) =>
+      Array.from({ length: count }, (_, i) => ({ old: String(i).padStart(length, "x"), new: "y" }));
+    await refused({ ...EDIT, edits: olds(1, 2001) }, 413, {});
+    await refused({ ...EDIT, edits: [...olds(10, 2000), { old: "z", new: "" }] }, 413, {});
+    expect(readPage).not.toHaveBeenCalled();
+    await refused({ ...EDIT, edits: olds(10, 2000) }, 409, { code: "old_text_count" });
+  });
+
   it("refuses a result with another hash", async () => {
     await refused({ ...EDIT, sha256: sha("another") }, 409, { code: "sha256_mismatch", sha256: sha(EDITED) });
   });
