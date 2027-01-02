@@ -62,9 +62,9 @@ const unreadable = (error: unknown) => {
 };
 
 /** Null for bytes that are not UTF-8, in which c.req.json() and file.text() put replacement marks. */
-function utf8(bytes: ArrayBuffer, options?: TextDecoderOptions): string | null {
+function utf8(bytes: ArrayBuffer, ignoreBOM = false): string | null {
   try {
-    return new TextDecoder("utf-8", { ...options, fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { ignoreBOM, fatal: true }).decode(bytes);
   } catch {
     return null;
   }
@@ -77,7 +77,7 @@ async function readBody(c: Context): Promise<{ html: string | null; sha256?: unk
     const file = form?.get("file");
     if (!(file instanceof File)) return null;
     // Not file.text(), which drops a byte order mark.
-    const html = utf8(await file.arrayBuffer(), { ignoreBOM: true });
+    const html = utf8(await file.arrayBuffer(), true);
     return { html, sha256: form?.get("sha256") ?? undefined };
   }
   const bytes = await c.req.arrayBuffer().catch(unreadable);
