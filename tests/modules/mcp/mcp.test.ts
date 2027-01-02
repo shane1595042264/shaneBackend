@@ -65,6 +65,25 @@ describe("transport", () => {
     expect((await rpc({ jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(200);
   });
 
+  it("refuses a body that is too large, in pieces too, and one that is not UTF-8 or nested too deep", async () => {
+    const send = (body: BodyInit) =>
+      app.request("/api/mcp", { method: "POST", headers: { Authorization: "Bearer good" }, body, duplex: "half" } as RequestInit);
+    const big = new TextEncoder().encode("x".repeat(1_000_001));
+    expect((await send(big)).status).toBe(413);
+    expect((await send(new ReadableStream({ start: (c) => (c.enqueue(big), c.close()) }))).status).toBe(413);
+
+    const write = (html: string) =>
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "api_write", arguments: { method: "PUT", path: "/api/jays-room", body: { html } } } });
+    const bytes = new TextEncoder().encode(write("caf#"));
+    bytes[bytes.indexOf(0x23)] = 0xe9;
+    const res = await send(bytes);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toContain("UTF-8");
+    expect((await send("[".repeat(100_000))).status).toBe(400);
+    expect((await send(write("a\0b"))).status).toBe(400);
+    expect(seen).toHaveLength(0);
+  });
+
   it("is POST-only", async () => {
     const res = await app.request("/api/mcp", { headers: { Authorization: "Bearer good" } });
     expect(res.status).toBe(405);

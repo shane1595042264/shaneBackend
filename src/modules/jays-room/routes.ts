@@ -5,6 +5,7 @@ import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession, requireScope, type AuthVars } from "@/modules/auth/middleware";
 import { requireSiteOwner } from "@/modules/auth/site-owner";
+import { utf8 } from "@/modules/shared/utf8";
 import { applyEdits } from "./edits";
 import { checkPage, readPage, replacePage, writePage } from "./repo";
 
@@ -61,12 +62,14 @@ const unreadable = (error: unknown) => {
   return null;
 };
 
-/** Null for bytes that are not UTF-8, in which c.req.json() and file.text() put replacement marks. */
-function utf8(bytes: ArrayBuffer, ignoreBOM = false): string | null {
+/** `json` is null when the body is not JSON. */
+async function readJson(c: Context): Promise<{ isUtf8: boolean; json: any }> {
+  const bytes = await c.req.arrayBuffer().catch(unreadable);
+  const text = bytes && utf8(bytes);
   try {
-    return new TextDecoder("utf-8", { ignoreBOM, fatal: true }).decode(bytes);
+    return { isUtf8: !bytes || text !== null, json: JSON.parse(text ?? "") };
   } catch {
-    return null;
+    return { isUtf8: !bytes || text !== null, json: null };
   }
 }
 
@@ -80,15 +83,9 @@ async function readBody(c: Context): Promise<{ html: string | null; sha256?: unk
     const html = utf8(await file.arrayBuffer(), true);
     return { html, sha256: form?.get("sha256") ?? undefined };
   }
-  const bytes = await c.req.arrayBuffer().catch(unreadable);
-  const text = bytes && utf8(bytes);
-  if (text === null) return bytes && { html: null };
-  try {
-    const body = JSON.parse(text);
-    return typeof body?.html === "string" ? { html: body.html, sha256: body.sha256 } : null;
-  } catch {
-    return null;
-  }
+  const { isUtf8, json } = await readJson(c);
+  if (!isUtf8) return { html: null };
+  return typeof json?.html === "string" ? { html: json.html, sha256: json.sha256 } : null;
 }
 
 const sha256Of = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -159,7 +156,8 @@ jaysRoomRoutes.patch(
   requireScope("trips:write"),
   bodyLimit({ maxSize: MAX_EDITS_BYTES, onError: (c) => c.json({ error: "The edits are too large (max 2 MB)" }, 413) }),
   async (c) => {
-    const sent = await c.req.json().catch(unreadable);
+    const { isUtf8, json: sent } = await readJson(c);
+    if (!isUtf8) return c.json({ error: "The edits are not valid UTF-8 text" }, 400);
     // Counted first: the schema would check every item of a list that is too long.
     const body = Array.isArray(sent?.edits) && sent.edits.length <= MAX_EDITS ? patchBody.safeParse(sent) : null;
     if (!body?.success) {

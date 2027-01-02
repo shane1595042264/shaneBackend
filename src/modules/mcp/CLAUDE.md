@@ -6,7 +6,7 @@
 
 - **Stateless, tools only, JSON responses.** Every message is one POST; answers are `application/json` (the transport allows that instead of SSE), notifications get 202 with no body, `GET`/`DELETE` are 405. No `Mcp-Session-Id`, so any instance answers anything. Small enough that `protocol.ts` implements it directly; there is no SDK dependency.
 - **Versions:** `initialize` echoes a requested version from `SUPPORTED_PROTOCOL_VERSIONS`, else answers `LATEST_PROTOCOL_VERSION`. Batches (dropped from the spec in 2025-06-18) are still answered, max 20.
-- **Auth:** `requireAuth` on the route, so `Authorization: Bearer <PAT>` (or a browser JWT). A 401 carries `WWW-Authenticate: Bearer` with `resource_metadata`, which is how a client finds the OAuth sign-in in `modules/oauth` (Claude's custom connectors use it). A cross-site browser `Origin` is 403 (the spec's DNS-rebinding rule); native clients send none.
+- **Auth:** `requireAuth` on the route, so `Authorization: Bearer <PAT>` (or a browser JWT). The route sits before `storageCap` and `rejectNul` in `app.ts` and brings its own limit (1 MB) and body checks, so the 401 comes first, whatever was sent. A 401 carries `WWW-Authenticate: Bearer` with `resource_metadata`, which is how a client finds the OAuth sign-in in `modules/oauth` (Claude's custom connectors use it). A cross-site browser `Origin` is 403 (the spec's DNS-rebinding rule); native clients send none.
 
 ## Tools never touch the database
 

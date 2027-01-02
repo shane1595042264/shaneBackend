@@ -2,7 +2,7 @@
 // cannot store 0x00 in text/jsonb, and come back as a 500.
 import { describe, it, expect } from "vitest";
 import { Hono } from "hono";
-import { rejectNul, findNul } from "@/modules/shared/reject-nul";
+import { MAX_JSON_DEPTH, nestsTooDeep, rejectNul, findNul } from "@/modules/shared/reject-nul";
 
 function makeApp() {
   const app = new Hono();
@@ -37,6 +37,44 @@ describe("findNul", () => {
 
   it("catches a NUL in an object key, which jsonb rejects too", () => {
     expect(findNul({ meta: { "k\0": 1 } })).toBe("meta.k\\u0000");
+  });
+
+  it("names the first of several, in the order they were sent", () => {
+    expect(findNul({ a: ["x", { b: "\0" }], c: "\0", "\0": 1 })).toBe("a.1.b");
+  });
+
+  it("takes one step per value, however they are arranged", () => {
+    const steps = (json: string) => {
+      const count = { steps: 0 };
+      const path = findNul(JSON.parse(json), count);
+      return { path, steps: count.steps };
+    };
+    const size = 64 * 1024;
+    const row = steps(`[${"[],".repeat(size / 3 - 2)}[]]`);
+    const column = steps("[".repeat(size / 2) + "]".repeat(size / 2));
+    expect(row.steps).toBeLessThanOrEqual(size);
+    expect(column.steps).toBeLessThanOrEqual(size);
+    // Naming the place costs the way back up and no more.
+    const last = steps(`${"[".repeat(size / 2)}"\\u0000"${"]".repeat(size / 2)}`);
+    expect(last.path).toMatch(/^0(\.0)+$/);
+    expect(last.steps).toBeLessThanOrEqual(2 * size);
+  });
+});
+
+describe("nestsTooDeep", () => {
+  const levels = (n: number) => "[".repeat(n) + "]".repeat(n);
+
+  it("counts open lists and objects, not all of them", () => {
+    expect(nestsTooDeep(levels(MAX_JSON_DEPTH))).toBe(false);
+    expect(nestsTooDeep(levels(MAX_JSON_DEPTH + 1))).toBe(true);
+    expect(nestsTooDeep('{"a":'.repeat(MAX_JSON_DEPTH + 1))).toBe(true);
+    expect(nestsTooDeep(`[${"[],{},".repeat(1000)}1]`)).toBe(false);
+  });
+
+  it("ignores brackets inside text", () => {
+    const text = '[{"\\'.repeat(100);
+    expect(nestsTooDeep(JSON.stringify({ [text]: text }))).toBe(false);
+    expect(nestsTooDeep(JSON.stringify([text, JSON.parse(levels(MAX_JSON_DEPTH))]))).toBe(true);
   });
 });
 
@@ -76,6 +114,16 @@ describe("rejectNul", () => {
     expect(res.status).toBe(400);
   });
 
+  it("checks a body that does not say it is JSON, and leaves other text alone", async () => {
+    for (const type of ["text/plain", "application/octet-stream", "application/json; x=multipart/form-data"]) {
+      expect((await postJson(makeApp(), JSON.stringify(["\u0000"]), type)).status).toBe(400);
+      expect((await postJson(makeApp(), "[".repeat(65), type)).status).toBe(400);
+    }
+    const app = new Hono().use("*", rejectNul).post("/text", async (c) => c.text(await c.req.text()));
+    const res = await app.request("/text", { method: "POST", body: "[not json" });
+    expect(await res.text()).toBe("[not json");
+  });
+
   it("does not mistake an escaped backslash followed by u0000 for a NUL", async () => {
     // The JSON text `"\\u0000"` is the six characters \u0000, which Postgres stores fine.
     const res = await postJson(makeApp(), '{"text":"\\\\u0000"}');
@@ -90,6 +138,15 @@ describe("rejectNul", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ received: body });
+  });
+
+  it("400s a body past the depth limit, finished or not, and takes one at it", async () => {
+    for (const body of ["[".repeat(65) + "]".repeat(65), "[".repeat(200_000)]) {
+      const res = await postJson(makeApp(), body);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain("64 levels");
+    }
+    expect((await postJson(makeApp(), "[".repeat(64) + "]".repeat(64))).status).toBe(200);
   });
 
   it("leaves malformed JSON for the route to answer", async () => {

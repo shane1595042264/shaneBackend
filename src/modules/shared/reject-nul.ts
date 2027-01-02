@@ -20,25 +20,62 @@ import { createMiddleware } from "hono/factory";
 /** A NUL can only reach the URL percent-encoded; HTTP forbids the raw byte. */
 const ENCODED_NUL = /%00/i;
 
+/** How many lists and objects may sit inside one another. The deepest body a route takes, a course, is about 12. */
+export const MAX_JSON_DEPTH = 64;
+
+/** Reads the text once, before anything parses it. */
+export function nestsTooDeep(json: string): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < json.length; i++) {
+    const char = json[i];
+    if (inString) {
+      if (char === "\\") i++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "[" || char === "{") {
+      if (++depth > MAX_JSON_DEPTH) return true;
+    } else if (char === "]" || char === "}") depth--;
+  }
+  return false;
+}
+
+export function depthRejection(c: Context) {
+  const message = `Lists and objects go more than ${MAX_JSON_DEPTH} levels deep`;
+  return c.json({ error: `Validation failed: ${message}`, details: [{ message }] }, 400);
+}
+
+interface Visit {
+  value: unknown;
+  key: string | number;
+  parent: Visit | null;
+}
+
 /**
  * Dot-joined path of the first string or key holding a NUL, `""` for the
  * root value, or `null` when the value is clean. Same path format as
  * `formatValidationIssues`, so a client can key a form field off it.
+ *
+ * One step per value, and the path is put together only when there is one.
  */
-export function findNul(value: unknown, path: string[] = []): string | null {
-  if (typeof value === "string") return value.includes("\0") ? path.join(".") : null;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const hit = findNul(value[i], [...path, String(i)]);
-      if (hit !== null) return hit;
+export function findNul(root: unknown, count = { steps: 0 }): string | null {
+  const todo: Visit[] = [{ value: root, key: "", parent: null }];
+  for (let visit = todo.pop(); visit; visit = todo.pop()) {
+    count.steps++;
+    const { value, key } = visit;
+    if ((typeof key === "string" && key.includes("\0")) || (typeof value === "string" && value.includes("\0"))) {
+      const path: string[] = [];
+      for (let at = visit; at.parent; at = at.parent) {
+        count.steps++;
+        path.push(String(at.key).replace(/\0/g, "\\u0000"));
+      }
+      return path.reverse().join(".");
     }
-    return null;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const [key, child] of Object.entries(value)) {
-      if (key.includes("\0")) return [...path, key.replace(/\0/g, "\\u0000")].join(".");
-      const hit = findNul(child, [...path, key]);
-      if (hit !== null) return hit;
+    // Last in, first out: pushed from the end, so they are taken in order.
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i--) todo.push({ value: value[i], key: i, parent: visit });
+    } else if (value !== null && typeof value === "object") {
+      for (const [name, child] of Object.entries(value).reverse()) todo.push({ value: child, key: name, parent: visit });
     }
   }
   return null;
@@ -57,19 +94,37 @@ export function nulRejection(c: Context, path?: string) {
   );
 }
 
+/**
+ * For a route that parses its body as JSON without a validator for the type:
+ * a body that calls itself a form has not been through rejectNul. Throws for
+ * what that refuses, and for what is not JSON.
+ */
+export async function readJson(c: { req: { text: () => Promise<string> } }): Promise<unknown> {
+  const text = await c.req.text();
+  if (nestsTooDeep(text)) throw new SyntaxError("nested too deep");
+  const body: unknown = JSON.parse(text);
+  if (text.includes("\\u0000") && findNul(body) !== null) throw new SyntaxError("contains a NUL byte");
+  return body;
+}
+
 export const rejectNul = createMiddleware(async (c, next) => {
   if (ENCODED_NUL.test(c.req.url)) return nulRejection(c, "url");
 
-  // JSON only. The body is read through `c.req.text()` so Hono's body cache
+  // Whatever the type says, unless it is a form: some routes parse the body as
+  // JSON without asking. The body is read through `c.req.text()` so Hono's body cache
   // hands the same bytes to the handler's `c.req.json()`. Multipart bodies are
   // never touched: once `text` is cached, Hono rebuilds `formData()` from it
   // without the Content-Type boundary and the upload fails to parse. A route
   // that stores multipart text checks it itself with findNul (trips, SHAN-602).
   const contentType = c.req.header("Content-Type") ?? "";
-  if (/^application\/(.+\+)?json\b/i.test(contentType)) {
+  if (c.req.raw.body && !/^\s*(multipart\/|application\/x-www-form-urlencoded)/i.test(contentType)) {
     let body: unknown;
     try {
-      body = JSON.parse(await c.req.text());
+      const text = await c.req.text();
+      if (nestsTooDeep(text)) return depthRejection(c);
+      // JSON has no other way to spell one.
+      if (!text.includes("\\u0000")) return next();
+      body = JSON.parse(text);
     } catch (error) {
       // Over the limit that storageCap set: its answer, not the route's.
       if (error instanceof Error && error.name === "BodyLimitError") throw error;

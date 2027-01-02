@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession, type AuthVars } from "@/modules/auth/middleware";
 import { mintToken } from "@/modules/auth/tokens";
+import { readJson } from "@/modules/shared/reject-nul";
 import {
   authorizationServerMetadata,
   CODE_TTL_MS,
@@ -82,7 +83,7 @@ oauthRoutes.post("/register", async (c) => {
     return c.json({ error: "Too many registrations. Try again later." }, 429, { "Retry-After": "3600" });
   } else hit.count += 1;
 
-  const parsed = registerBody.safeParse(await c.req.json().catch(() => null));
+  const parsed = registerBody.safeParse(await readJson(c).catch(() => null));
   if (!parsed.success) {
     return c.json({ error: "invalid_client_metadata", error_description: "redirect_uris is required: 1 to 10 URLs" }, 400);
   }
@@ -219,7 +220,7 @@ oauthRoutes.post(
   async (c) => {
     const parsed = z
       .object({ ...authorizeFields, decision: z.enum(["allow", "deny"]) })
-      .safeParse(await c.req.json().catch(() => null));
+      .safeParse(await readJson(c).catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", error_description: "Malformed approval." }, 400);
     const p = parsed.data;
     const checked = await checkAuthorize(p);
@@ -275,7 +276,7 @@ oauthRoutes.post("/token", async (c) => {
   const type = c.req.header("Content-Type") ?? "";
   let form: Record<string, string> = {};
   if (type.includes("application/json")) {
-    const body = await c.req.json().catch(() => null);
+    const body = await readJson(c).catch(() => null);
     if (body && typeof body === "object") {
       for (const [k, v] of Object.entries(body)) if (typeof v === "string") form[k] = v;
     }

@@ -305,6 +305,15 @@ describe("changing pieces of it", () => {
     expect(await res.json()).toMatchObject({ code: "base_mismatch" });
   });
 
+  it("refuses edits that are not UTF-8", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...EDIT, edits: [{ old: "Stand-in", new: "caf#" }] }));
+    bytes[bytes.indexOf(0x23)] = 0xe9;
+    const res = await call("PATCH", "", OWNER, { headers: { "Content-Type": "application/json" }, body: bytes });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("UTF-8");
+    untouched();
+  });
+
   it("says which old text is not there exactly once", async () => {
     const edits = [EDIT.edits[0], { old: "not in it", new: "x" }];
     await refused({ ...EDIT, edits }, 409, { code: "old_text_count", edit: 1, found: 0 });

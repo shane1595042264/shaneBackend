@@ -9,10 +9,13 @@
 // do over plain HTTP.
 
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { requireAuth, type AuthVars } from "@/modules/auth/middleware";
 import { handleMessage, JSONRPC_ERRORS, rpcError, type JsonRpcResponse } from "./protocol";
 import type { ApiCall, ApiResult, ToolContext } from "./tools";
 import { resourceMetadataUrl } from "@/modules/oauth/core";
+import { depthRejection, findNul, nestsTooDeep, nulRejection } from "@/modules/shared/reject-nul";
+import { utf8 } from "@/modules/shared/utf8";
 
 export type Dispatch = (req: Request) => Response | Promise<Response>;
 
@@ -92,16 +95,22 @@ export function createMcpRoutes(dispatch: Dispatch) {
   r.get("/", (c) => c.json(POST_ONLY, 405, { Allow: "POST" }));
   r.delete("/", (c) => c.json(POST_ONLY, 405, { Allow: "POST" }));
 
-  r.post("/", requireAuth, async (c) => {
-    const length = Number(c.req.header("Content-Length") ?? 0);
-    if (length > MAX_BODY_BYTES) return c.json(rpcError(null, JSONRPC_ERRORS.invalidRequest, "Request too large"), 413);
-
+  const limit = bodyLimit({
+    maxSize: MAX_BODY_BYTES,
+    onError: (c) => c.json(rpcError(null, JSONRPC_ERRORS.invalidRequest, "Request too large"), 413),
+  });
+  r.post("/", requireAuth, limit, async (c) => {
+    const text = utf8(await c.req.arrayBuffer());
+    if (text === null) return c.json(rpcError(null, JSONRPC_ERRORS.parse, "Parse error: body is not valid UTF-8"), 400);
+    if (nestsTooDeep(text)) return depthRejection(c);
     let payload: unknown;
     try {
-      payload = await c.req.json();
+      payload = JSON.parse(text);
     } catch {
       return c.json(rpcError(null, JSONRPC_ERRORS.parse, "Parse error: body is not JSON"), 400);
     }
+    const nulAt = findNul(payload);
+    if (nulAt !== null) return nulRejection(c, nulAt || undefined);
 
     const authorization = c.req.header("Authorization")!;
     const ctx: ToolContext = {

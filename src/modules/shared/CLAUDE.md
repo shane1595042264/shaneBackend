@@ -85,7 +85,7 @@ Global middleware (registered in `app.ts` right after `cors`) that gives every 2
 
 ## `reject-nul.ts` — `rejectNul`
 
-Global middleware (registered in `app.ts` after `conditionalGet`) that answers 400 in the `zod-validator` envelope when the URL contains `%00` or an `application/json` (or `+json`) body has a NUL in any string or key (SHAN-553). Postgres `text`/`jsonb` cannot hold 0x00, so before this `?q=%00` on the blog and `/api/courses/%00` reached the query and 500'd.
+Global middleware (registered in `app.ts` after `conditionalGet`) that answers 400 in the `zod-validator` envelope when the URL contains `%00` or a JSON body (anything but a form is read as one) has a NUL in any string or key (SHAN-553), or nests lists and objects more than 64 levels deep. Postgres `text`/`jsonb` cannot hold 0x00, so before this `?q=%00` on the blog and `/api/courses/%00` reached the query and 500'd.
 
 - **JSON is read via `c.req.text()`, never `formData()`.** Hono's body cache then feeds the handler's `c.req.json()` from the same bytes. Multipart is skipped on purpose: once `text` is cached, Hono rebuilds `formData()` from it without the Content-Type boundary and every upload breaks.
 - **Unparseable JSON passes through** so the route's own validator keeps answering it the way it did before.

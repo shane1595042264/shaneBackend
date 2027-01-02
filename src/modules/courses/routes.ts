@@ -1,4 +1,5 @@
 // src/modules/courses/routes.ts
+import { readJson } from "@/modules/shared/reject-nul";
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@/modules/shared/zod-validator";
@@ -637,12 +638,12 @@ coursesRoutes.delete(
 // ---- Interactive lessons --------------------------------------------------
 
 async function readJsonBody(
-  c: { req: { header: (n: string) => string | undefined; json: () => Promise<unknown> } },
+  c: { req: { header: (n: string) => string | undefined; text: () => Promise<string> } },
 ): Promise<{ ok: true; body: unknown } | { ok: false; tooLarge: boolean }> {
   const size = Number(c.req.header("Content-Length") ?? 0);
   if (size > MAX_CONTENT_BYTES * 2) return { ok: false, tooLarge: true };
   try {
-    return { ok: true, body: await c.req.json() };
+    return { ok: true, body: await readJson(c) };
   } catch {
     return { ok: false, tooLarge: false };
   }

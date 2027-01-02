@@ -27,21 +27,25 @@ const SLACK = MB / 2;
 const running = new Set<{ userId: string; bytes: number }>();
 
 const STORES_NOTHING = [
-  /^\/api\/mcp\/?$/, // replays each call through the app, where it is measured
   /^\/api\/trip-groups\/[^/]+\/join$/,
   /^\/api\/trip-groups\/[^/]+\/itinerary\/suggestions\/[^/]+\/reject$/,
   /^\/api\/courses\/content\/validate$/,
 ];
 
-const tooLarge = (c: Context): Response => c.json({ error: "That is too large to save" }, 413);
-const limit = (maxSize: number, onError = tooLarge) => bodyLimit({ maxSize, onError });
+const limit = (maxSize: number, error: string) =>
+  bodyLimit({ maxSize, onError: (c: Context) => c.json({ error }, 413) });
+const TOO_LARGE_TO_SAVE = "That is too large to save";
+const toSave = { text: limit(MAX_TEXT_BODY, TOO_LARGE_TO_SAVE), upload: limit(MAX_UPLOAD_BODY, TOO_LARGE_TO_SAVE) };
+const toSend = limit(MAX_TEXT_BODY, "That is too large to send");
 
-const signedOutLimit = limit(MAX_SIGNED_OUT_BODY, (c) =>
-  // A session that has ended hears that, as it does for a smaller body.
-  c.req.header("Authorization")
-    ? c.json({ error: "Authentication required" }, 401)
-    : c.json({ error: "That is too large to send without signing in" }, 413),
-);
+const signedOutLimit = bodyLimit({
+  maxSize: MAX_SIGNED_OUT_BODY,
+  onError: (c) =>
+    // A session that has ended hears that, as it does for a smaller body.
+    c.req.header("Authorization")
+      ? c.json({ error: "Authentication required" }, 401)
+      : c.json({ error: "That is too large to send without signing in" }, 413),
+});
 
 /**
  * In front of every route, so a new one is covered without asking. Runs before
@@ -59,11 +63,12 @@ export const storageCap: MiddlewareHandler = async (c, next) => {
     return isBearerAuthed(c, "WECHAT_INGEST_TOKEN") ? next() : signedOutLimit(c, next);
   }
   if (await isSiteOwner(userId)) return next();
-  if (!stores) return limit(MAX_TEXT_BODY)(c, next);
+  if (!stores) return toSend(c, next);
 
-  const upload = (c.req.header("Content-Type") ?? "").includes("multipart/form-data");
-  const maxSize = upload ? MAX_UPLOAD_BODY : MAX_TEXT_BODY;
-  return limit(maxSize)(c, async () => {
+  const mediaType = (c.req.header("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  const kind = mediaType === "multipart/form-data" ? "upload" : "text";
+  const maxSize = kind === "upload" ? MAX_UPLOAD_BODY : MAX_TEXT_BODY;
+  return toSave[kind](c, async () => {
     const length = c.req.header("Transfer-Encoding") ? NaN : Number(c.req.header("Content-Length") ?? NaN);
     const write = { userId, bytes: (Number.isFinite(length) ? length : maxSize) + SLACK };
     running.add(write);

@@ -90,6 +90,12 @@ app.use("*", conditionalGet);
 // answer is marked no-store. The module has its own size and NUL checks.
 app.route("/api/jays-room", jaysRoomRoutes);
 
+// SHAN-704: MCP server. Its tools replay requests against this same app
+// in-process, with the caller's own Authorization header. Here for the same
+// reason: a client without a valid token is told where to sign in, whatever it
+// sent. It has its own limit and checks, and each replayed call gets them all.
+app.route("/api/mcp", createMcpRoutes((req) => app.fetch(req)));
+
 // What visitors may store, in every module. Before rejectNul, which reads the
 // body: an oversized one is refused unread. After cors, like it.
 app.use("*", storageCap);
@@ -154,9 +160,6 @@ app.route("/api/blog/reading", blogReadingRoutes);
 app.route("/api/ai", aiRoutes);
 app.route("/api/reader-notes", readerNotesRoutes);
 app.route("/api/art-desk", artDeskRoutes);
-// SHAN-704: MCP server. Its tools replay requests against this same app
-// in-process, with the caller's own Authorization header.
-app.route("/api/mcp", createMcpRoutes((req) => app.fetch(req)));
 // Sign-in for MCP connectors (Claude custom connectors): discovery documents,
 // client registration and the code-for-token exchange. See modules/oauth.
 app.route("/.well-known", wellKnownRoutes);

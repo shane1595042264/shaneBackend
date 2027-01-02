@@ -7,7 +7,7 @@ import { requireSiteOwner } from "@/modules/auth/site-owner";
 import { TOKEN_PREFIX } from "@/modules/auth/tokens";
 import { encodeKeysetCursor, keysetCursorParam } from "@/modules/shared/keyset";
 import { trimmedOptional } from "@/modules/shared/validators";
-import { findNul, nulRejection } from "@/modules/shared/reject-nul";
+import { findNul, nulRejection, readJson } from "@/modules/shared/reject-nul";
 import { extractTitle } from "./title";
 import {
   createTrip,
@@ -160,7 +160,7 @@ tripsRoutes.post("/", optionalAuth, rejectDeadPat, requireScope("trips:write"), 
     const nulAt = findNul({ html, title: providedTitle, filename: sourceFilename });
     if (nulAt !== null) return nulRejection(c, nulAt);
   } else {
-    const raw = await c.req.json().catch(() => null);
+    const raw = await readJson(c).catch(() => null);
     const parsed = jsonCreateBody.safeParse(raw);
     if (!parsed.success) {
       return c.json({ error: "Invalid JSON body", details: parsed.error.flatten() }, 400);
@@ -299,7 +299,7 @@ tripsRoutes.patch(
       const nulAt = findNul({ html, title: providedTitle, filename: sourceFilename });
       if (nulAt !== null) return nulRejection(c, nulAt);
     } else {
-      const raw = await c.req.json().catch(() => null);
+      const raw = await readJson(c).catch(() => null);
       const parsed = jsonPatchBody.safeParse(raw);
       if (!parsed.success) {
         return c.json({ error: "Invalid JSON body", details: parsed.error.flatten() }, 400);

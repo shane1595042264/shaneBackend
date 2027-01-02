@@ -67,7 +67,7 @@ it("bounds a body: 1 MB of text, 6 MB for an upload", async () => {
 
 it("takes only a small body from someone signed out, on every route and method", async () => {
   const KB64 = 64 * 1024;
-  for (const path of ["/api/auth/google", "/api/mcp", "/api/trip-groups/rome/join", "/nowhere"]) {
+  for (const path of ["/api/auth/google", "/api/trip-groups/rome/join", "/nowhere"]) {
     expect(await send("POST", path, null, KB64)).toBe(200);
     expect(await send("POST", path, null, KB64 + 1)).toBe(413);
     expect(await send("POST", path, null, KB64 + 1, upload)).toBe(413);
@@ -86,9 +86,43 @@ it("takes only a small body from someone signed out, on every route and method",
 });
 
 it("bounds what an account sends to a route that stores nothing", async () => {
-  expect(await send("POST", "/api/mcp", "ava", MB)).toBe(200);
-  expect(await send("POST", "/api/mcp", "ava", MB + 1)).toBe(413);
-  expect(await send("POST", "/api/mcp", "owner", MB + 1)).toBe(200);
+  expect(await send("POST", "/api/courses/content/validate", "ava", MB)).toBe(200);
+  expect(await send("POST", "/api/courses/content/validate", "ava", MB + 1)).toBe(413);
+  expect(await send("POST", "/api/courses/content/validate", "owner", MB + 1)).toBe(200);
+});
+
+it("gives the room of an upload to an upload only", async () => {
+  const as = (type: string) => send("POST", "/api/courses", "ava", 2 * MB, { "Content-Type": type });
+  expect(await as("Multipart/Form-Data; boundary=x")).toBe(200);
+  expect(await as("application/json; x=multipart/form-data")).toBe(413);
+  expect(await as("text/plain, multipart/form-data")).toBe(413);
+});
+
+it("speaks of saving only where something is saved", async () => {
+  const error = async (method: string, path: string) =>
+    (await (await app.request(path, { method, headers: { Authorization: "ava" }, body: "x".repeat(MB + 1) })).json()).error;
+  expect(await error("POST", "/api/courses")).toBe("That is too large to save");
+  for (const [method, path] of [["POST", "/api/courses/content/validate"], ["DELETE", "/api/courses/1"]]) {
+    expect(await error(method, path)).toBe("That is too large to send");
+  }
+});
+
+it("refuses by the stated length, without reading", async () => {
+  const read = vi.fn();
+  for (const [user, length] of [[null, 64 * 1024 + 1], ["ava", MB + 1]] as const) {
+    const body = new ReadableStream({ pull: (c) => (read(), c.error(new Error("read"))) }, { highWaterMark: 0 });
+    expect(
+      (
+        await app.request("/api/courses", {
+          method: "POST",
+          headers: { "Content-Length": String(length), ...(user ? { Authorization: user } : {}) },
+          body,
+          duplex: "half",
+        } as RequestInit)
+      ).status,
+    ).toBe(413);
+  }
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("lets the chat import's own token send a batch", async () => {
