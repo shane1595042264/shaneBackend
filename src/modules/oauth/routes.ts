@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { requireAuth, requireBrowserSession, type AuthVars } from "@/modules/auth/middleware";
 import { mintToken } from "@/modules/auth/tokens";
+import { addressLimit } from "@/modules/shared/address-limit";
 import { orNull } from "@/modules/shared/read-body";
 import { readJson } from "@/modules/shared/reject-nul";
 import {
@@ -57,14 +58,14 @@ export const oauthRoutes = new Hono<{ Variables: AuthVars }>();
 const REGISTER_LIMIT = 30;
 const MAX_CLIENTS = 2000;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
-const registerHits = new Map<string, { count: number; windowStart: number }>();
-
-function clientAddress(c: Context): string {
-  return (c.req.header("X-Forwarded-For") ?? "").split(",")[0].trim() || c.req.header("X-Real-IP") || "unknown";
-}
+const registerLimit = addressLimit(REGISTER_LIMIT, REGISTER_WINDOW_MS);
+// Several people's connectors can sign in from one address (the app's own servers).
+const TOKEN_LIMIT = 60;
+const tokenLimit = addressLimit(TOKEN_LIMIT, 60_000);
 
 export function __resetRegisterLimit() {
-  registerHits.clear();
+  registerLimit.reset();
+  tokenLimit.reset();
 }
 
 const registerBody = z.object({
@@ -76,13 +77,9 @@ const registerBody = z.object({
 });
 
 oauthRoutes.post("/register", async (c) => {
-  const ip = clientAddress(c);
-  const now = Date.now();
-  const hit = registerHits.get(ip);
-  if (!hit || now - hit.windowStart >= REGISTER_WINDOW_MS) registerHits.set(ip, { count: 1, windowStart: now });
-  else if (hit.count >= REGISTER_LIMIT) {
+  if (!registerLimit.allow(c)) {
     return c.json({ error: "Too many registrations. Try again later." }, 429, { "Retry-After": "3600" });
-  } else hit.count += 1;
+  }
 
   const parsed = registerBody.safeParse(await readJson(c).catch(orNull));
   if (!parsed.success) {
@@ -272,7 +269,26 @@ function basicCredentials(header: string | undefined): { id: string; secret: str
   }
 }
 
+// The lengths /authorize allows, and room to spare for what only this route takes.
+const tokenFields = z.object({
+  client_id: authorizeFields.client_id,
+  redirect_uri: authorizeFields.redirect_uri,
+  resource: authorizeFields.resource,
+  scope: authorizeFields.scope,
+  client_secret: z.string().max(200).optional(),
+  code: z.string().max(200).optional(),
+  code_verifier: z.string().max(200).optional(),
+});
+
 oauthRoutes.post("/token", async (c) => {
+  if (!tokenLimit.allow(c)) {
+    return c.json(
+      { error: "temporarily_unavailable", error_description: "Too many requests. Try again in a minute." },
+      429,
+      { "Retry-After": "60", "Cache-Control": "no-store" },
+    );
+  }
+
   // RFC 6749 says form-encoded; accept JSON too, some clients send it.
   const type = c.req.header("Content-Type") ?? "";
   let form: Record<string, string> = {};
@@ -289,6 +305,8 @@ oauthRoutes.post("/token", async (c) => {
   if (form.grant_type !== "authorization_code") {
     return oauthError(c, 400, "unsupported_grant_type", "Only authorization_code is supported.");
   }
+  const tooLong = tokenFields.safeParse(form).error?.issues[0].path[0];
+  if (tooLong) return oauthError(c, 400, "invalid_request", `${tooLong} is too long.`);
 
   const basic = basicCredentials(c.req.header("Authorization"));
   const clientId = basic?.id ?? form.client_id;

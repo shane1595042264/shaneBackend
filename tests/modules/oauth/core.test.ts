@@ -1,3 +1,4 @@
+import { expectLinear } from "../../helpers/growth";
 import { describe, it, expect } from "vitest";
 import {
   authorizationServerMetadata,
@@ -103,6 +104,10 @@ describe("resourceAllowed", () => {
   it.each(["https://evil.example/api/mcp", "https://shanejli.com/api/other", "nope"])("refuses %s", (r) =>
     expect(resourceAllowed(r)).toBe(false),
   );
+});
+
+it("reads a resource once, however long", async () => {
+  await expectLinear((n) => resourceAllowed(`https://shanejli.com${"/".repeat(n)}a`));
 });
 
 describe("withParams", () => {

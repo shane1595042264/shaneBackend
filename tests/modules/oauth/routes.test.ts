@@ -295,6 +295,25 @@ describe("POST /token", () => {
     expect((await post("/api/oauth/token", good)).status).toBe(200);
   });
 
+  it("holds each field to a length, before anything is looked up", async () => {
+    for (const field of ["client_id", "redirect_uri", "resource", "scope", "client_secret", "code", "code_verifier"]) {
+      const res = await tokenForm({ ...good, [field]: "a".repeat(2001) });
+      expect(res.status, field).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_request", error_description: `${field} is too long.` });
+    }
+    expect(m.getClient).not.toHaveBeenCalled();
+    expect((await tokenForm({ ...good, resource: "https://shanejli.com/api/mcp///" })).status).toBe(200);
+  });
+
+  it("limits token requests per address", async () => {
+    const from = (ip: string) => post("/api/oauth/token", good, { "X-Forwarded-For": ip });
+    for (let i = 0; i < 60; i++) expect((await from("203.0.113.9")).status).toBe(200);
+    const refused = await from("203.0.113.9");
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("Retry-After")).toBe("60");
+    expect((await from("203.0.113.10")).status).toBe(200);
+  });
+
   it("refuses a used, expired or unknown code", async () => {
     m.consumeAuthCode.mockResolvedValue(null);
     const res = await tokenForm(good);

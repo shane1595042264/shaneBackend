@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { ALLOWED_SCOPES, type Scope } from "@/modules/auth/scopes";
+import { trimTrailing } from "@/modules/shared/linear-text";
 
 /**
  * The site's public origin. The frontend rewrites /api and /.well-known to
@@ -11,7 +12,7 @@ import { ALLOWED_SCOPES, type Scope } from "@/modules/auth/scopes";
  * Railway origin (blocked on some networks, see modules/mcp/CLAUDE.md).
  */
 export function publicOrigin(): string {
-  return (process.env.PUBLIC_ORIGIN ?? "https://shanejli.com").replace(/\/+$/, "");
+  return trimTrailing(process.env.PUBLIC_ORIGIN ?? "https://shanejli.com", "/");
 }
 
 /** The protected resource: the MCP endpoint, as a client names it. */
@@ -149,7 +150,7 @@ export function resourceAllowed(resource: string | undefined | null): boolean {
   const norm = (s: string) => {
     try {
       const u = new URL(s);
-      return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+      return `${u.origin}${trimTrailing(u.pathname, "/")}`;
     } catch {
       return null;
     }
